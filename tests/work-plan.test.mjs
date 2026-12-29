@@ -34,6 +34,7 @@ test('GitHub snapshot deduplicates dependencies, respects closed and external bl
   const issues = snapshot.tasks.map(item => ({ ...item, state:'OPEN', blockedBy:[], hasExternalBlockers:false }));
   const input = { projectId:'project', tasks:issues };
   issues[0].state = 'CLOSED';
+  issues[0].stateReason = 'COMPLETED';
   issues[1].blockedBy = ['a','a'];
   issues[2].hasExternalBlockers = true;
   issues[3].blockedBy = ['c'];
@@ -113,4 +114,47 @@ test('CLI previews a supplied snapshot without registering or executing tasks',a
   assert.ok(!result.stdout.includes('src/common'));
   input.specs.push(input.specs[0]);
   assert.equal(run().status,2);
+});
+
+test('cached local success cannot bypass new GitHub blockers or a failed ancestor', () => {
+  const tasks = snapshot.tasks.map(({taskId},i) => ({
+    taskId, state:'OPEN', stateReason:null, hasExternalBlockers:i === 0,
+    blockedBy:i && i < 3 ? [snapshot.tasks[i-1].taskId] : []
+  }));
+  const specs = new Map([
+    ['a',work([], {state:'done'})], ['b',work([], {state:'done'})],
+    ['c',work(['file'])], ['d',work(['file'], {state:'running'})]
+  ]);
+  const plan = () => planWork({projectId:'p',tasks},specs,options);
+  assert.deepEqual(states(plan()),{a:'external', b:'waiting', c:'waiting', d:'running'});
+  tasks[0].hasExternalBlockers = false;
+  specs.set('a',work([], {state:'failed',attempts:1}));
+  assert.deepEqual(states(plan()),{a:'failed', b:'blocked', c:'blocked', d:'running'});
+  specs.set('a',work([], {state:'done'}));
+  assert.equal(states(plan()).c,'conflict');
+  specs.set('d',work([], {state:'done'}));
+  assert.deepEqual(plan().ready,['c']);
+});
+
+test('only explicit GitHub completion releases dependants, even with local success', () => {
+  const tasks = [
+    {taskId:'a',state:'CLOSED',blockedBy:[],hasExternalBlockers:false},
+    {taskId:'b',state:'OPEN',blockedBy:['a'],hasExternalBlockers:false}
+  ];
+  const specs = new Map([['b',work()]]);
+  const plan = () => planWork({projectId:'p',tasks},specs,options);
+  assert.equal(states(plan()).b,'waiting');
+  for (const reason of ['NOT_PLANNED','DUPLICATE']) {
+    tasks[0].stateReason = reason;
+    assert.deepEqual(states(plan()),{a:'cancelled',b:'blocked'});
+    specs.set('a',work([],{state:'done'}));
+    assert.deepEqual(states(plan()),{a:'cancelled',b:'blocked'});
+    specs.delete('a');
+  }
+  for (const reason of [null,'UNRECOGNIZED']) {
+    tasks[0].stateReason = reason;
+    assert.deepEqual(states(plan()),{a:'unassigned',b:'waiting'});
+  }
+  tasks[0].stateReason = 'COMPLETED';
+  assert.deepEqual(plan().ready,['b']);
 });

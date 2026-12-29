@@ -52,15 +52,24 @@ export function planWork(snapshot, specs, { slots = 1, maxRetries = 0, stopped =
     const row = { taskId: task.taskId, stage: spec?.stage ?? null };
     const node = { row, task, parents: new Set(), children: new Set() };
     nodes.set(task.taskId, node);
+    const closed = remote && task.state === 'CLOSED';
+    // Only explicit completion satisfies a prerequisite. Older snapshots
+    // and unknown reasons remain unresolved, even with a cached local result.
+    const closure = task.stateReason === 'COMPLETED' ? 'done'
+      : ['NOT_PLANNED', 'DUPLICATE'].includes(task.stateReason) ? 'cancelled' : 'unassigned';
     if (!spec) {
-      row.state = remote && task.state === 'CLOSED' ? 'done' : 'unassigned';
+      row.state = closed ? closure : 'unassigned';
       continue;
     }
     const { state, attempts } = spec;
     requirePlan(['pending', 'running', 'done', 'failed', 'cancelled'].includes(state) &&
       Number.isSafeInteger(attempts) && attempts >= 0 && (state !== 'failed' || attempts > 0));
-    requirePlan(!remote || task.state !== 'CLOSED' || state === 'done');
+    requirePlan(!closed || state === 'done' || (state === 'cancelled' && closure === 'cancelled'));
     node.scope = access(spec);
+    if (closed) {
+      row.state = closure;
+      continue;
+    }
     row.state = state === 'failed' && attempts <= maxRetries ? 'pending' : state;
     if (row.state === 'pending' && attempts > maxRetries) row.state = 'failed';
   }
@@ -99,15 +108,19 @@ export function planWork(snapshot, specs, { slots = 1, maxRetries = 0, stopped =
 
   const ready = [];
   for (const { row, task, parents, scope } of order) {
-    if (row.state !== 'pending') continue;
+    // A cached completion on an open issue cannot bypass new dependencies.
+    // Recheck it in topological order without scheduling the work again.
+    const recheck = remote && task.state === 'OPEN' && row.state === 'done';
+    if (row.state !== 'pending' && !recheck) continue;
     const dependencies = Array.from(parents, key => nodes.get(key).row);
     const failure = dependencies.find(dep => ['failed', 'cancelled', 'blocked'].includes(dep.state));
     const waiting = dependencies.find(dep => dep.state !== 'done');
-    const busy = active.find(other => conflict(scope, other.scope));
-    if (stopped) row.state = 'stopped';
+    const busy = !recheck && active.find(other => conflict(scope, other.scope));
+    if (stopped && !recheck) row.state = 'stopped';
     else if (failure) Object.assign(row, { state: 'blocked', by: failure.taskId });
     else if (task.hasExternalBlockers) row.state = 'external';
     else if (waiting) Object.assign(row, { state: 'waiting', by: waiting.taskId });
+    else if (recheck) continue;
     else if (busy) Object.assign(row, { state: 'conflict', by: busy.row.taskId });
     else if (active.length >= slots) row.state = 'capacity';
     else {

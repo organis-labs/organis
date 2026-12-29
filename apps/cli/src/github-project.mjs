@@ -18,7 +18,7 @@ const membership = `query Membership($login: String!, $number: Int!) {
 const details = `query Details($ids: [ID!]!) {
   nodes(ids: $ids) {
     ... on Issue {
-      id number title state repository { nameWithOwner }
+      id number title state stateReason repository { nameWithOwner }
       blockedBy(first: 50) {
         totalCount pageInfo { hasNextPage }
         nodes { id repository { nameWithOwner } }
@@ -85,7 +85,8 @@ function loadTasks(variables, allowed) {
     for (const issue of nodes) {
       check(batch.includes(issue.id) && !tasks.has(issue.id) && selected.get(issue.id) === repository(issue));
       check(Number.isSafeInteger(issue.number) && issue.number > 0 && typeof issue.title === 'string' &&
-        ['OPEN', 'CLOSED'].includes(issue.state));
+        ['OPEN', 'CLOSED'].includes(issue.state) &&
+        (issue.stateReason === null || typeof issue.stateReason === 'string'));
       const blockedBy = new Set();
       let hasExternalBlockers = false;
       for (const blocker of complete(issue.blockedBy)) {
@@ -98,7 +99,8 @@ function loadTasks(variables, allowed) {
       }
       tasks.set(issue.id, {
         taskId: taskId(issue.id), repository: issue.repository.nameWithOwner, number: issue.number,
-        title: issue.title, state: issue.state, blockedBy: [...blockedBy], hasExternalBlockers
+        title: issue.title, state: issue.state, stateReason: issue.stateReason,
+        blockedBy: [...blockedBy], hasExternalBlockers
       });
     }
   }

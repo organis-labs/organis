@@ -32,12 +32,13 @@ if (query.startsWith('query Membership')) {
   data = {user:{login:'Example', projectV2: {id:'p', number:12, public:mode === 'public',
     items:page(rows, mode === 'truncated')}}};
 } else {
-  assert.ok(query.startsWith('query Details') && query.includes('blockedBy'));
+  assert.ok(query.startsWith('query Details') && query.includes('blockedBy') && query.includes('stateReason'));
   assert.deepEqual(variables.ids, ['a','b']);
   if (mode === 'revoked') fs.writeFileSync('read','');
   data = {nodes: [
-    {...a, state:'OPEN', number:1, title:'Synthetic task', blockedBy:page([b,b,c],mode === 'partial')},
-    {...b, state:'CLOSED', number:2, title:'Other task', blockedBy:page([],false)}
+    {...a, state:'OPEN', stateReason:null, number:1, title:'Synthetic task', blockedBy:page([b,b,c],mode === 'partial')},
+    {...b, state:'CLOSED', stateReason:mode === 'missingReason' ? undefined :
+      mode === 'cancelled' ? 'NOT_PLANNED' : 'COMPLETED', number:2, title:'Other task', blockedBy:page([],false)}
   ]};
 }
 console.log(JSON.stringify(mode === 'errors' ? {data,errors:[{message:'fixture-token'}]} : {data}));
@@ -66,11 +67,14 @@ test('read-only project preview deduplicates tasks and dependencies without retu
   assert.deepEqual(JSON.parse(result.stdout), {
     projectId: 'p', tasks: [
       { taskId: 'github.com:issue:a', repository: 'Example/demo', number: 1, title: 'Synthetic task',
-        state: 'OPEN', blockedBy: ['github.com:issue:b'], hasExternalBlockers: true },
+        state: 'OPEN', stateReason: null, blockedBy: ['github.com:issue:b'], hasExternalBlockers: true },
       { taskId: 'github.com:issue:b', repository: 'Example/demo', number: 2, title: 'Other task',
-        state: 'CLOSED', blockedBy: [], hasExternalBlockers: false }
+        state: 'CLOSED', stateReason: 'COMPLETED', blockedBy: [], hasExternalBlockers: false }
     ]
   });
+  const cancelled = run('cancelled');
+  assert.equal(cancelled.status, 0, cancelled.stderr);
+  assert.equal(JSON.parse(cancelled.stdout).tasks[1].stateReason, 'NOT_PLANNED');
   const denied = run('revoked');
   assert.equal(denied.status, 1);
   assert.equal(denied.stdout, '');
@@ -79,7 +83,7 @@ test('read-only project preview deduplicates tasks and dependencies without retu
 
 test('project preview fails closed on public, incomplete, redacted or partial GraphQL responses', unix, t => {
   const run = fixture(t);
-  for (const mode of ['public', 'partial', 'redacted', 'truncated', 'errors']) {
+  for (const mode of ['public', 'partial', 'redacted', 'truncated', 'errors', 'missingReason']) {
     const result = run(mode);
     assert.equal(result.status, 1);
     assert.equal(result.stdout, '');

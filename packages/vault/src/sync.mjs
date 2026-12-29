@@ -1,3 +1,4 @@
+import {collectionAccess} from './collection-policy.mjs';
 import {createHash} from 'node:crypto';
 import {decodeProtectedHeader} from 'jose';
 
@@ -37,9 +38,10 @@ async function readBody(response, limit, json = false) {
 
 // Transport is injected, never auto-configured. A committed cursor means all
 // preceding ciphertext was authenticated, opened and durably inserted.
-export function syncStore({db, vault, privateKey, request}) {
+export function syncStore({db, vault, privateKey, request, policy}) {
   const space = vault.syncSpace;
   requireValid(typeof space === 'string');
+  const access = collectionAccess(db,vault,policy);
   db.exec(`CREATE TABLE IF NOT EXISTS vault_inbox (
      space TEXT NOT NULL, seq INTEGER NOT NULL, digest TEXT NOT NULL,
      envelope TEXT NOT NULL, PRIMARY KEY(space,seq), UNIQUE(space,digest)) STRICT;
@@ -75,7 +77,10 @@ export function syncStore({db, vault, privateKey, request}) {
     requireValid(typeof envelope === 'string' && envelope.length <= maxEnvelope);
     const header = decodeProtectedHeader(envelope);
     requireValid(header.space === space);
+    access.require(header.kind,'read');
+    access.require(header.kind,'send');
     (await vault.readRecord(header,envelope,privateKey,'upload')).fill(0);
+    access.require(header.kind,'send');
     const digest = hash(envelope);
     const res = await request('append',envelope);
     requireValid([200,201].includes(res.status));
@@ -99,6 +104,7 @@ export function syncStore({db, vault, privateKey, request}) {
     return count;
   }
   async function pullPage() {
+    access.requireRead();
     let last = cursor();
     const response = await request('after/'+last);
     requireValid(response.status === 200);
@@ -106,13 +112,16 @@ export function syncStore({db, vault, privateKey, request}) {
     requireValid(Array.isArray(page) && page.length <= 100);
     for (const {digest,seq} of page) {
       requireValid(valid(digest) && Number.isSafeInteger(seq) && seq > last);
+      access.requireRead();
       const res = await request('object/'+digest);
       requireValid(res.status === 200);
       const envelope = await readBody(res,maxEnvelope);
       requireValid(hash(envelope) === digest);
       const header = decodeProtectedHeader(envelope);
       requireValid(header.space === space);
+      access.require(header.kind,'read');
       (await vault.readRecord(header,envelope,privateKey,'pull')).fill(0);
+      access.require(header.kind,'read');
       commit(seq,digest,envelope);
       last = seq;
     }

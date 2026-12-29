@@ -1,3 +1,4 @@
+import {collectionAccess} from './collection-policy.mjs';
 import {createHash, randomUUID} from 'node:crypto';
 
 const sensitive = /(?:password|passphrase|secret|credential|authorization|api[-_ ]?key|token|bearer|private key|cookie|sk-|gh[pousr]_|github_pat_|AKIA|https?:\/\/[^/\s]+@|[a-z0-9+/_-]{32,})/i;
@@ -33,11 +34,12 @@ function extract(provider, event) {
 // One trusted, externally allocated stream UUID per project/provider/session.
 // Caller supplies a local SQLite database and the expected contiguous line numbers.
 // Neither the event nor a remote response can approve its own content.
-export function collector({db, vault, signingKey, epoch, provider, stream, approve}) {
+export function collector({db, vault, signingKey, epoch, provider, stream, approve, policy}) {
   if (!['claude','codex'].includes(provider) || typeof stream !== 'string'
     || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(stream)
     || !Number.isSafeInteger(epoch) || epoch < 1) throw new Error('Invalid stream');
   const {realmId, logicalProjectId} = vault;
+  const access = collectionAccess(db,vault,policy);
   const source = digest(JSON.stringify([realmId,logicalProjectId,stream,provider]));
   db.exec(`CREATE TABLE IF NOT EXISTS vault_events (
     source TEXT NOT NULL, seq INTEGER NOT NULL, recordId TEXT UNIQUE,
@@ -49,13 +51,20 @@ export function collector({db, vault, signingKey, epoch, provider, stream, appro
     async ingest(seq, event) {
       if (!Number.isSafeInteger(seq) || seq < 1) throw new Error('Invalid position');
       if (seen.get(source, seq)) return 'duplicate';
-      const item = extract(provider, event);
+      const kind = event?.type === 'attachment' ? 'attachment' : 'record';
+      const item = access.allows(kind,'read') ? extract(provider, event) : undefined;
       let row = [null,null,null,null];
-      if (item && typeof approve === 'function' &&
-          await approve(Object.freeze({realmId,logicalProjectId,epoch,stream,provider,seq,kind:item.kind,sha256:digest(item.bytes)})) === true) {
-        const ref = {recordId:randomUUID(), kind:item.kind, epoch};
-        const envelope = await vault.seal(ref, item.bytes, signingKey);
-        row = [ref.recordId,ref.kind,epoch,envelope];
+      if (item) {
+        try {
+          if (access.allows(item.kind,'read') && typeof approve === 'function' &&
+              await approve(Object.freeze({realmId,logicalProjectId,epoch,stream,provider,seq,kind:item.kind,sha256:digest(item.bytes)})) === true) {
+            access.require(item.kind,'read');
+            const ref = {recordId:randomUUID(), kind:item.kind, epoch};
+            const envelope = await vault.seal(ref, item.bytes, signingKey);
+            access.require(item.kind,'read');
+            row = [ref.recordId,ref.kind,epoch,envelope];
+          }
+        } finally { item.bytes.fill(0); }
       }
       if (!insert.run(source,seq,...row).changes) return 'duplicate';
       return row[0] ? 'stored' : 'excluded';
@@ -72,6 +81,17 @@ export function collector({db, vault, signingKey, epoch, provider, stream, appro
         counts[await reader.ingest(seq++,event)]++;
       }
       return {...counts, resumeAt:seq};
+    },
+    pending() {
+      const sent = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vault_sent'").get() &&
+        db.prepare('SELECT 1 FROM vault_sent WHERE space=? AND digest=?');
+      let unsent = 0, blocked = 0;
+      for (const {envelope,kind} of db.prepare('SELECT envelope,kind FROM vault_events WHERE source=? AND envelope IS NOT NULL').iterate(source)) {
+        if (vault.syncSpace && sent?.get(vault.syncSpace,digest(envelope))) continue;
+        unsent++;
+        if (!vault.syncSpace || !access.allows(kind,'read') || !access.allows(kind,'send')) blocked++;
+      }
+      return {unsent,blocked};
     },
     status() {
       const gaps = [];

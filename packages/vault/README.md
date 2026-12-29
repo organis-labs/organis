@@ -108,3 +108,19 @@ The smoke uses a temporary profile, synthetic records, simulated power events
 and simulated authentication. It exercises apps/desktop/vault-view.js in a
 hidden Electron window. No credentials or live vault have been connected to
 the ordinary application startup path.
+
+### Local collection policy preview
+
+Create a policy inside the trusted process with `collectionPolicy` from
+`src/collection-policy.mjs`. Bind it to the realm, logical project, device
+and sync space. Pass the handle to the collector and sync store and return
+it alongside the vault and private key from search acquisition. Grant
+`read`, `send` and `execute` independently for each of `record` and
+`attachment`. Execution is never triggered by this API. Collection still
+requires the approval callback. Review pending items before enabling send.
+
+Revocation invalidates the handle. Reopen with a fresh trusted decision.
+SQLite remembers the local scope to prevent accidental fallback to legacy
+mode. The marker cannot authenticate a user or protect a modified database.
+Legacy unbound spaces still need an explicit policy before adoption.
+Run `node --test tests/vault-collector-policy.test.mjs` with synthetic data.

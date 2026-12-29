@@ -1,3 +1,4 @@
+import {collectionAccess} from './collection-policy.mjs';
 import { createHash } from 'node:crypto';
 import { decodeProtectedHeader } from 'jose';
 
@@ -16,6 +17,7 @@ export function localSearch({db, projects, authenticate, acquire, render, idleMs
   function lock() {
     revision++;
     clearTimeout(timer);
+    active?.unsubscribe?.();
     active = undefined;
     expires = 0;
     render(hidden);
@@ -41,10 +43,12 @@ export function localSearch({db, projects, authenticate, acquire, render, idleMs
     const ticket = revision;
     arm();
     guard(await authenticate('unlock',project) === true && ticket === revision);
-    const {vault,privateKey} = await acquire(project);
+    const {vault,privateKey,policy} = await acquire(project);
     guard(ticket === revision && Date.now()<expires && privateKey?.type === 'private' && vault.syncSpace===space &&
       vault.realmId===project.realmId && vault.logicalProjectId===project.logicalProjectId);
-    active = {project,vault,privateKey};
+    const access = collectionAccess(db,vault,policy);
+    access.requireRead();
+    active = {project,vault,privateKey,access,unsubscribe:access.subscribe?.(lock)};
     arm();
     render({...hidden,locked:false});
   }
@@ -69,7 +73,7 @@ export function localSearch({db, projects, authenticate, acquire, render, idleMs
   async function search(query) {
     guard(visible() && typeof query==='string' && query.length<=256);
     const ticket = ++revision;
-    const {project,vault,privateKey} = active;
+    const {project,vault,privateKey,access} = active;
     arm();
     const results = [];
     const needle = query.trim().normalize('NFC').toLowerCase();
@@ -77,10 +81,12 @@ export function localSearch({db, projects, authenticate, acquire, render, idleMs
     if (!needle) return;
     for (const {envelope,ref} of records(project.space)) {
       current(ticket);
+      if (ref.kind !== 'record') continue;
+      access.require(ref.kind,'read');
       const bytes = await vault.readRecord(ref,envelope,privateKey,'search');
       try {
         current(ticket);
-        if (ref.kind !== 'record') continue;
+        access.require(ref.kind,'read');
         const {text,role} = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
         if (!['assistant','user'].includes(role) || typeof text!=='string') continue;
         const body = text.normalize('NFC');
@@ -100,11 +106,14 @@ export function localSearch({db, projects, authenticate, acquire, render, idleMs
     current(ticket);
     // No plaintext or recipient keys are exported.
     const envelopes = [];
-    const {vault,privateKey} = active;
+    const {vault,privateKey,access} = active;
     for (const {envelope,ref} of records(project.space)) {
       current(ticket);
+      access.require(ref.kind,'read');
+      access.require(ref.kind,'send');
       (await vault.readRecord(ref,envelope,privateKey,'export')).fill(0);
       current(ticket);
+      access.require(ref.kind,'send');
       envelopes.push(envelope);
     }
     current(ticket);

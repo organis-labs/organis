@@ -49,3 +49,32 @@ export function observeLocalWorker(policy, load, ci, {now=Date.now, readMemory=m
     safety:vector(safety.ram, safety.cpu, safety.gpu, safety.slots),
   });
 }
+
+// The controller supplies a complete, authenticated runner inventory and the
+// local policy for every runner sharing this device. Only emit aggregate load.
+// A runner is charged its full reservation until explicitly online and idle.
+export function observeRunnerLoad({id,scope,runners},inventory) {
+  const unavailable=()=>{throw new Error('Incomplete CI observation');};
+  if (typeof id!=='string' || !id || typeof scope!=='string' || !scope ||
+      inventory?.scope!==scope || !Array.isArray(inventory.runners) ||
+      inventory.total_count!==inventory.runners.length ||
+      !Array.isArray(runners) || !runners.length) unavailable();
+  const index=new Map();
+  for (const row of inventory.runners) {
+    if (!Number.isSafeInteger(row?.id) || row.id<1 || index.has(row.id)) unavailable();
+    index.set(row.id,row);
+  }
+  const result={id,at:count(inventory.at),ram:0,cpu:0,gpu:0,slots:0};
+  for (const policy of runners) {
+    const row=index.get(policy.runnerId);
+    if (!row || row.status!=='online' || typeof row.busy!=='boolean') unavailable();
+    index.delete(policy.runnerId);
+    const {ram,cpu,gpu,slots}=policy;
+    const capacity=vector(ram,cpu,gpu,slots);
+    if (!ram || !cpu || !slots) unavailable();
+    if (row.busy) {
+      for (const key of Object.keys(capacity)) result[key]=count(result[key]+capacity[key]);
+    }
+  }
+  return Object.freeze(result);
+}

@@ -94,14 +94,25 @@ export function fleet(db, {realmId, controllerId, now = Date.now, staleMs = 6000
     return {deviceId,generation:row.generation};
   }
 
-  function observer(deviceId) {
+  const sessions=new WeakMap();
+  function disconnect(handle) {
+    const active=sessions.get(handle);
+    if (!active) return;
+    db.prepare(`UPDATE fleet_devices SET connection=NULL,observation=NULL,sequence=0
+      WHERE realm=? AND controller=? AND deviceId=? AND generation=? AND connection=?`)
+      .run(...scope,active.deviceId,active.generation,active.connection);
+    sessions.delete(handle);
+  }
+
+  function observer(deviceId,expectedGeneration) {
     // Re-login invalidates the previous reporting handle, even across DB connections.
     const connection = randomUUID();
     const row = db.prepare(`UPDATE fleet_devices SET connection=?,observation=NULL,sequence=0
-      WHERE realm=? AND controller=? AND deviceId=? AND state='paired' RETURNING generation`)
-      .get(connection,...scope,text(deviceId));
+      WHERE realm=? AND controller=? AND deviceId=? AND state='paired'
+        AND generation=coalesce(?,generation) RETURNING generation`)
+      .get(connection,...scope,text(deviceId),expectedGeneration ?? null);
     if (!row) throw deny();
-    return Object.freeze({
+    const handle=Object.freeze({
       report({sequence, connected, listener = false, permissionReady = false, version = null,
         tools, models, skills, permissions}) {
         check(Number.isSafeInteger(sequence) && sequence > 0 &&
@@ -116,15 +127,18 @@ export function fleet(db, {realmId, controllerId, now = Date.now, staleMs = 6000
         if (!updated.changes) throw deny();
       }
     });
+    sessions.set(handle,{deviceId,generation:row.generation,connection});
+    return handle;
   }
 
   // Controller-supplied status only. No prompt, task content or command delivery.
-  function recordTask({deviceId,taskId,parentTaskId = null,state,failure = null}) {
+  function recordTask({deviceId,taskId,parentTaskId = null,state,failure = null},expectedGeneration) {
     check(RUN_STATES.includes(state));
     check(failure === null || (['failed','interrupted'].includes(state) && /^[A-Z][A-Z0-9_]{0,63}$/.test(text(failure))));
     atomic(()=>{
       const target = device.get(...scope,text(deviceId));
-      if (target?.state !== 'paired') throw deny();
+      if (target?.state !== 'paired' ||
+          (expectedGeneration!==undefined && expectedGeneration!==target.generation)) throw deny();
       const old = task.get(...scope,text(taskId));
       if (old) {
         check(old.deviceId === deviceId && old.generation === target.generation && old.parentTaskId === parentTaskId);
@@ -163,5 +177,5 @@ export function fleet(db, {realmId, controllerId, now = Date.now, staleMs = 6000
       return {realmId,controllerId,devices,tasks};
     });
   }
-  return Object.freeze({register,rename,pair,retire,reregister,observer,recordTask,snapshot});
+  return Object.freeze({register,rename,pair,retire,reregister,observer,disconnect,recordTask,snapshot});
 }

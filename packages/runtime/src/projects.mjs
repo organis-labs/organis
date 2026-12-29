@@ -123,6 +123,7 @@ export async function discoverProjects(input) {
 export class ProjectRegistry {
   #db;
   #runtimeFile;
+  #reporters=new Map();
 
   constructor(stateDir = defaultStateDir(), { busyTimeoutMs = 5000 } = {}) {
     this.#runtimeFile = path.resolve(stateDir, "runtime.sqlite");
@@ -169,7 +170,14 @@ export class ProjectRegistry {
     }
   }
 
-  close() { this.#db.close(); }
+  close() {
+    for (const session of this.#reporters.values()) {
+      session.detach();
+      session.flush();
+    }
+    this.#reporters.clear();
+    this.#db.close();
+  }
 
   list() {
     return Promise.all(this.#db.prepare('SELECT * FROM projects ORDER BY path').all()
@@ -255,24 +263,116 @@ export class ProjectRegistry {
     return {unlinked:checkoutId};
   }
 
-  async realmDevices(id, action = 'snapshot', args = []) {
-    const binding = this.#link(id);
+  async #withFleet(id,binding,operation) {
     if (!binding) throw invalid('Link this registration to a project first.');
     await this.codexTarget(id);
+    for (const session of this.#reporters.values()) {
+      if (!session.expired) {
+        try { session.check(); } catch { session.expired=true; }
+      }
+      if (session.expired) session.flush();
+    }
     this.#db.exec('BEGIN IMMEDIATE');
     try {
       if (this.#link(id)?.checkoutId !== binding.checkoutId) throw invalid('Checkout link changed.');
       const control = fleet(this.#db,{realmId:binding.realmId,controllerId:binding.hostId});
-      if (action === 'register') control.register({deviceId:args[0],role:args[1],label:args[2]});
-      else if (['rename','retire','reregister','pair'].includes(action)) control[action](...args);
-      else if (action !== 'snapshot') throw invalid('Unknown device operation.');
-      const snapshot = control.snapshot();
+      const result = operation(control);
       this.#db.exec('COMMIT');
-      return snapshot;
+      return result;
     } catch (error) {
       this.#db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  // Called by the trusted controller after authentication, never from IPC.
+  // Pass only the returned reporting capability to the device connection.
+  async deviceReporter(id,{deviceId,generation,authorize,signal}) {
+    const binding=this.#link(id);
+    const validate=()=>{
+      if (!(signal instanceof AbortSignal) || signal.aborted ||
+          typeof authorize!=='function' || authorize(Object.freeze({
+            ...binding,deviceId,generation,operation:'report'
+          }))!==true || signal.aborted) {
+        throw new RuntimeError('SCOPE_DENIED','Device reporting unavailable.');
+      }
+    };
+    const key=JSON.stringify([binding?.realmId,deviceId]);
+    return this.#withFleet(id,binding,control=>{
+      if (!Number.isSafeInteger(generation) || generation<1) throw invalid('Check device generation.');
+      validate();
+      const observer=control.observer(deviceId,generation);
+      this.#reporters.get(key)?.detach();
+      const session={
+        detach:()=>signal.removeEventListener('abort',expire),
+        check:()=>{
+          if (this.#link(id)?.checkoutId!==binding.checkoutId) throw invalid('Checkout link changed.');
+          validate();
+        }
+      };
+      const expire=()=>{
+        if (this.#reporters.get(key)!==session) return;
+        if (this.#db.isTransaction) {
+          queueMicrotask(expire);
+          return;
+        }
+        session.detach();
+        // Do not throw from an AbortSignal callback. If the database is busy
+        // retain the invalidation and retry before reading any snapshot.
+        session.expired=true;
+        try { session.flush(); } catch {}
+      };
+      session.flush=()=>{
+        session.detach();
+        control.disconnect(observer);
+        this.#reporters.delete(key);
+      };
+      this.#reporters.set(key,session);
+      signal.addEventListener('abort',expire,{once:true});
+      return Object.freeze({
+        report:async metadata=>{
+          if (signal.aborted || this.#reporters.get(key)!==session) {
+            throw new RuntimeError('SCOPE_DENIED','Reporting revoked.');
+          }
+          return this.#withFleet(id,binding,()=>{
+            if (this.#reporters.get(key)!==session || session.expired || signal.aborted) {
+              throw new RuntimeError('SCOPE_DENIED','Reporting revoked.');
+            }
+            observer.report(metadata);
+            if (signal.aborted) throw new RuntimeError('SCOPE_DENIED','Reporting revoked.');
+          });
+        }
+      });
+    });
+  }
+
+  // Only the controller can project task state. Never accept a device-provided
+  // parent relation, task name, command output or free-form failure message.
+  async recordDeviceTask(id,update) {
+    const binding=this.#link(id);
+    return this.#withFleet(id,binding,control=>{
+      const {taskId,parentTaskId=null,deviceId,generation,state,failure=null}=update;
+      if (!Number.isSafeInteger(generation) || generation<1) throw invalid('Check device generation.');
+      const graph=taskGraph(this.#db,binding).list();
+      if (!graph.tasks.some(task=>task.taskId===taskId) ||
+          (parentTaskId!==null && !graph.edges.some(edge=>edge.kind==='parent' &&
+            edge.from===parentTaskId && edge.to===taskId))) throw invalid('Check task and parent linkage.');
+      control.recordTask({taskId,parentTaskId,deviceId,state,failure},generation);
+    });
+  }
+
+  async realmDevices(id, action = 'snapshot', args = []) {
+    const binding=this.#link(id);
+    return this.#withFleet(id,binding,control=>{
+      if (action === 'register') control.register({deviceId:args[0],role:args[1],label:args[2]});
+      else if (['rename','retire','reregister','pair'].includes(action)) control[action](...args);
+      else if (action !== 'snapshot') throw invalid('Unknown device operation.');
+      const snapshot=control.snapshot();
+      const linked=new Set(taskGraph(this.#db,binding).list().tasks.map(row=>row.taskId));
+      snapshot.tasks=snapshot.tasks.filter(row=>linked.has(row.taskId) &&
+        (row.parentTaskId===null || linked.has(row.parentTaskId)));
+      return snapshot;
+    });
   }
 
   async projectTasks(id, operation = 'list', args = []) {

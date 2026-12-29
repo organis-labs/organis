@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
 import {workerBudget} from '../packages/runtime/src/worker-budget.mjs';
-import {observeLocalWorker} from '../packages/runtime/src/worker-observation.mjs';
+import {observeLocalWorker,observeRunnerLoad} from '../packages/runtime/src/worker-observation.mjs';
 
 const MiB = 1024 * 1024;
 const now = () => 40_000;
@@ -67,5 +67,39 @@ test('missing, future, foreign or malformed observations never imply idle capaci
   for (const freeBytes of [-1,NaN,500*MiB+1]) {
     assert.throws(()=>observeLocalWorker(policy,load,ci,{now,
       readMemory:()=>({totalBytes:500*MiB,freeBytes})}),/Invalid worker/);
+  }
+});
+
+test('complete runner inventory charges mapped busy runners and preserves observation time',t=>{
+  const budget=setup(t);
+  const runner={runnerId:7,ram:100,cpu:100,gpu:25,slots:1};
+  const config={id:'local',scope:'fixture',runners:[runner,{...runner,runnerId:8}]};
+  const row={id:7,status:'online',busy:true,name:'private'};
+  const inventory={scope:'fixture',at:ci.at,total_count:3,
+    runners:[row,{...row,id:8,busy:false},{...row,id:9}]};
+  const read=()=>observeRunnerLoad(config,inventory);
+  assert.deepEqual(read(),ci);
+  inventory.runners[1].busy=true;
+  const reserve=()=>budget.reserve(job,observeLocalWorker(policy,load,read(),options),quota);
+  assert.equal(reserve().reason,'ram');
+  for (const entry of inventory.runners) entry.busy=false;
+  inventory.at=1;
+  assert.equal(reserve().reason,'stale');
+  inventory.at=ci.at;
+  assert.equal(reserve().reason,'reserved');
+});
+
+test('ambiguous, partial and offline CI observations never imply idle capacity',()=>{
+  const runner={runnerId:7,ram:100,cpu:100,gpu:0,slots:1};
+  const config={id:'local',scope:'fixture',runners:[runner]};
+  const row={id:7,status:'online',busy:false};
+  const inventory={scope:'fixture',at:ci.at,total_count:1,runners:[row]};
+  for (const extra of [{scope:'other'},{total_count:2},{runners:[{...row,id:8}]},
+    {runners:[{...row,busy:null}]},{runners:[{...row,status:'offline'}]},
+    {runners:[row,row],total_count:2}]) {
+    assert.throws(()=>observeRunnerLoad(config,{...inventory,...extra}));
+  }
+  for (const runners of [[],[runner,runner],[{...runner,slots:0}]]) {
+    assert.throws(()=>observeRunnerLoad({...config,runners},inventory));
   }
 });

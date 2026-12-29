@@ -28,7 +28,7 @@ async function snapshot(policy, ref) {
   const {realmId, logicalProjectId, epoch, writer, devices, recovery} = policy;
   const {recordId, kind} = ref;
   check(Number.isSafeInteger(epoch) && epoch > 0 && epoch === ref.epoch);
-  check(kind === 'record' || kind === 'attachment');
+  check(kind === 'record' || kind === 'attachment' || (policy.syncSpace && kind === 'tombstone'));
   check(Array.isArray(devices) && devices.length > 0 && devices.length <= 32);
   const recipients = [...devices, recovery];
   const context = [typ, id(realmId), id(logicalProjectId), epoch, id(recordId), kind];

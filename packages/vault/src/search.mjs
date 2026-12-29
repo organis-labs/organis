@@ -1,3 +1,4 @@
+import {revision as visibility,watchVisibility,withdrawn} from './visibility.mjs';
 import {collectionAccess} from './collection-policy.mjs';
 import { createHash } from 'node:crypto';
 import { decodeProtectedHeader } from 'jose';
@@ -37,7 +38,10 @@ export function localSearch({db, projects, authenticate, acquire, render, idleMs
     guard(visible() && ticket === revision);
     // A policy may have been adopted by another SQLite connection after
     // an unscoped view was opened. Never leave its old results on screen.
-    try { active.access.requireCurrent(); }
+    try {
+      active.access.requireCurrent();
+      guard(active.version===visibility(db,active.project.space));
+    }
     catch (error) { lock(); throw error; }
   }
   async function unlock(space) {
@@ -52,24 +56,40 @@ export function localSearch({db, projects, authenticate, acquire, render, idleMs
       vault.realmId===project.realmId && vault.logicalProjectId===project.logicalProjectId);
     const access = collectionAccess(db,vault,policy);
     access.requireRead();
-    active = {project,vault,privateKey,access,unsubscribe:access.subscribe?.(lock)};
+    const version=visibility(db,space);
+    const unsubscribe=access.subscribe?.(lock);
+    const stop=watchVisibility(db,space,lock);
+    active = {project,vault,privateKey,access,version,unsubscribe(){ unsubscribe?.(); stop(); }};
     arm();
     render({...hidden,locked:false});
   }
   function* records(space) {
     const exists = name => db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
     const seen = new Set();
-    const sources = [];
-    if (exists('vault_inbox')) sources.push(db.prepare('SELECT envelope, 1 AS inbox FROM vault_inbox WHERE space=? ORDER BY seq').iterate(space));
-    if (exists('vault_events')) sources.push(db.prepare('SELECT envelope FROM vault_events WHERE envelope IS NOT NULL ORDER BY rowid').iterate());
-    for (const rows of sources) for (const {envelope,inbox} of rows) {
+    // Avoid retaining a SQLite snapshot while a decryption is pending.
+    function* rows(table,inbox) {
+      if (!exists(table)) return;
+      const key=inbox?'seq':'rowid';
+      const high=db.prepare('SELECT max('+key+') AS last FROM '+table).get().last;
+      const sql='SELECT '+key+' AS position,envelope FROM '+table+' WHERE '+key+
+        '>? AND '+key+'<=? AND envelope IS NOT NULL '+(inbox?'AND space=? ':'')+'ORDER BY '+key+' LIMIT 1';
+      const next=db.prepare(sql);
+      let after=0;
+      while (after<high) {
+        const row=inbox?next.get(after,high,space):next.get(after,high);
+        if (!row) break;
+        after=row.position;
+        yield {envelope:row.envelope,inbox};
+      }
+    }
+    for (const source of [rows('vault_inbox',true),rows('vault_events',false)]) for (const {envelope,inbox} of source) {
       guard(typeof envelope === 'string' && envelope.length <= 24 * 1024 * 1024);
       const ref = decodeProtectedHeader(envelope);
       if (inbox) guard(ref.space === space);
       if (ref.space === undefined) throw new Error('Legacy record has no space; migrate separately before search or export');
       if (ref.space !== space) continue;
       const digest = createHash('sha256').update(envelope).digest('hex');
-      if (seen.has(digest)) continue;
+      if (ref.kind==='tombstone' || withdrawn(db,space,digest) || seen.has(digest)) continue;
       seen.add(digest);
       yield {envelope,ref};
     }

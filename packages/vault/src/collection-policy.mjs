@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 
 const policies = new WeakMap();
-const kinds = new Set(['record','attachment']);
+const kinds = new Set(['record','attachment','tombstone']);
 const actions = new Set(['read','send','execute']);
 const hash = parts => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 const validId = value => typeof value === 'string' && value.length > 0 &&

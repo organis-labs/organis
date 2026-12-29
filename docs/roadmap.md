@@ -469,9 +469,9 @@ and [the CLI and Desktop examples](../README.md).
 The [vault prototype](../packages/vault/README.md) is separate from normal
 application startup. Keep live collection and synchronization disabled pending
 [recovery work](https://github.com/organis-labs/organis/issues/33).
-Search currently reads the inbox only. Test mixed key epochs across search,
-upload and download, and repeated content at distinct relay positions before
-connecting a transport. Local fixture success does not establish device failover,
+Search covers collected records and the inbox. Synthetic tests cover mixed key
+epochs, repeated receipts and recovery using a separate ciphertext archive.
+Verify real transport access and deletion propagation before enabling sync. Local fixture success does not establish device failover,
 automatic recall or mobile parity.
 
 ## Parallel extraction track — preserve the working predecessors

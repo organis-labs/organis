@@ -89,6 +89,61 @@ Streaming responses are capped at 32 KiB per page, 4 KiB per receipt and
 Run `node --test tests/vault-recovery.test.mjs` with synthetic inputs.
 See [recovery work](https://github.com/organis-labs/organis/issues/33).
 
+## Recovery from an independent backup
+
+A space has a dense receipt log starting at 1. Upload acknowledgements can
+skip numbers because of other writers or lost replies. The client retains
+acknowledged positions and rejects conflicting feed entries. A gap in an
+older local inbox requires recovery into a new database. Preserve the original.
+An empty page alone cannot prove that a relay is current.
+
+After flushing and pulling, call `await store.recoveryIndex()`. This checks
+local ciphertext, historic export access, upload receipts and coverage of
+local envelopes for this space. Protect the resulting ordered digest list
+separately from the relay. It exposes the space, length, order and duplicates.
+Back up the distinct encrypted objects by digest, the authenticated public
+policies and the corresponding recovery keys separately. The index contains
+no keys and cannot authenticate itself. Never accept one from the relay.
+
+On a fresh target, pass the trusted index to `await store.restore(index)`.
+Use the normal relay adapter to check its prefix, or inject
+`backupReader(index, readCiphertext)` as the request function to read an
+independent archive. Supply a reader that returns the encrypted string for
+one digest. Restore validates the ordered prefix on retries and checks each
+distinct stored object again before reporting record and attachment counts.
+Verified partial pages remain after failure. Later remote entries are outside
+the selected backup. A valid prefix cannot prove there are no newer entries.
+Revocation cannot erase previously exported copies.
+
+## Per-version withdrawal
+
+Use `store.withdraw(digest, {epoch, signingKey})` for an authenticated inbox
+version. The trusted caller must grant tombstone read/send rights and supply
+a synchronous `authorizeDeletion({space,target,epoch,action})` policy. Check
+the exact target digest, writer epoch and operation (create, upload, pull or
+export). Require explicit local approval for creation. The encrypted, signed
+marker is queued locally. Run flush and pull on authorized devices. A peer
+that rejects the marker must reconcile policy before advancing its cursor.
+
+The marker covers one ciphertext digest. Repeated receipts for that same
+version are hidden from search and ordinary export. A newly sealed version
+has a new digest. Attachment versions must be withdrawn individually.
+Local views using the same database file in one process are locked on
+withdrawal. Other processes check the persisted revision on subsequent
+operations. Do not rely on this to retract text that was already displayed.
+
+Restore pins its ordered list before writing the first object. A failed
+restore locks ordinary search, export, uploads and incremental pulls in that
+space across restarts. Resume with the same list and correct access. Restore
+counts exclude withdrawn versions and include a tombstone count when present.
+Use an isolated database for recovery. Preserve the source until verified.
+
+This is logical deletion. The append-only archive and backups retain original
+ciphertext. Protect them as sensitive data. Old backups on a fresh device
+cannot know about later withdrawals. Obtain a current independently trusted
+index including all markers before exposing restored content. Old clients
+that ignore the visibility tables must not open an upgraded database.
+
 ## Local search and lock
 
 src/search.mjs provides a main-process search controller for a trusted list

@@ -164,3 +164,70 @@ test('a new process must reacquire scope and past access to search and flush a d
   assert.equal(await store.flush(),0);
   assert.deepEqual(await api.exportAll(),sent);
 });
+
+test('gaps, reordered pages and duplicate sequence numbers are rejected before object reads',async t=>{
+  const {objects,connect}=await fixture(t);
+  for (const seqs of [[2],[1,3],[2,1],[1,1]]) {
+    const calls=[];
+    const store=connect(async path=>{
+      calls.push(path);
+      return Response.json(seqs.map(seq=>({seq,digest:digest(objects[0])})));
+    });
+    await assert.rejects(store.pullPage(),/sync rejected/);
+    assert.deepEqual(calls,['after/0']);
+    assert.equal(store.cursor(),0);
+  }
+});
+
+test('pinned recovery detects swapped versions, truncated history, stale keys and local damage',async t=>{
+  const {objects,connect,db,policy,restart}=await fixture(t);
+  const index={version:1,space:policy.syncSpace,digests:objects.map(digest)};
+  let feed=objects.slice().reverse();
+  const request=async path=>{
+    if (path.startsWith('after/')) {
+      const n=Number(path.slice(6));
+      return Response.json(feed.slice(n,n+1).map(body=>({seq:n+1,digest:digest(body)})));
+    }
+    return new Response(objects.find(body=>path.endsWith(digest(body))));
+  };
+  const store=connect(request);
+  await assert.rejects(store.restore({...index,space:randomUUID()}));
+  await assert.rejects(store.restore(index));
+  assert.equal(store.cursor(),0);
+  feed=[objects[0]];
+  await assert.rejects(store.restore(index));
+  assert.equal(store.cursor(),1);
+  await assert.rejects(store.recoveryIndex());
+  feed=objects;
+  assert.deepEqual(await connect(request).restore(index),{positions:2,record:2,attachment:0});
+  assert.deepEqual(await store.recoveryIndex(),index);
+  await assert.rejects(connect(request,await restart()).restore(index),/Unavailable epoch/);
+  feed=[];
+  await assert.rejects(store.restore(index));
+  feed=objects;
+  db.prepare('UPDATE vault_inbox SET envelope=? WHERE seq=1').run(objects[1]);
+  await assert.rejects(store.restore(index));
+  await assert.rejects(store.recoveryIndex());
+});
+
+test('upload acknowledgements are sparse but fence conflicting positions across reconnects',async t=>{
+  const {objects,connect,db}=await fixture(t);
+  const acknowledge=connect(async (_,body)=>Response.json({seq:3,digest:digest(body)}));
+  await acknowledge.upload(objects[1]);
+  await assert.rejects(acknowledge.upload(objects[0]),/rejected/);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM vault_sent').get().n,1);
+  let feed=[];
+  const reader=connect(async path=>path.startsWith('after/')?
+    Response.json(feed.map((body,i)=>({seq:i+1,digest:digest(body)}))):
+    new Response(objects.find(body=>path.endsWith(digest(body)))));
+  await assert.rejects(reader.pullPage(),/rejected/);
+  feed=[objects[0],objects[0],objects[0]];
+  await assert.rejects(reader.pullPage(),/rejected/);
+  assert.equal(reader.cursor(),0);
+  feed[2]=objects[1];
+  assert.equal(await reader.pullPage(),3);
+  const late=connect(async (_,body)=>Response.json({seq:2,digest:digest(body)}));
+  await assert.rejects(late.upload(objects[1]),/rejected/);
+  db.prepare('DELETE FROM vault_duplicates WHERE seq=2').run();
+  await assert.rejects(connect(()=>assert.fail('gap should stop requests')).pullPage(),/rejected/);
+});

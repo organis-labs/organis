@@ -6,7 +6,7 @@ import {decodeProtectedHeader,generateKeyPair} from 'jose';
 import {createVault} from '../packages/vault/src/index.mjs';
 import {collectionPolicy} from '../packages/vault/src/collection-policy.mjs';
 import {collector} from '../packages/vault/src/collector.mjs';
-import {syncStore} from '../packages/vault/src/sync.mjs';
+import {syncStore,backupReader} from '../packages/vault/src/sync.mjs';
 
 const digest = value=>createHash('sha256').update(value).digest('hex');
 
@@ -18,6 +18,7 @@ test('a lost receipt and a missing source device do not duplicate restored text 
     devices:[source.publicKey,target.publicKey]};
   const objects=new Map();
   const receipts=[];
+  let index;
   let loseReceipt=true;
   async function request(path,body) {
     if (path==='append') {
@@ -36,6 +37,7 @@ test('a lost receipt and a missing source device do not duplicate restored text 
     return new Response(objects.get(path.slice(7)));
   }
   const attachment=Buffer.from('attachment fixture');
+  const backup=new Map();
   {
     const db=new DatabaseSync(':memory:');
     try {
@@ -52,6 +54,14 @@ test('a lost receipt and a missing source device do not duplicate restored text 
       assert.equal(await sender.flush(),2);
       assert.equal(await sender.flush(),0);
       assert.equal(objects.size,2);
+      await assert.rejects(sender.recoveryIndex());
+      assert.equal(await sender.pullPage(),3);
+      index=JSON.parse(JSON.stringify(await sender.recoveryIndex()));
+      assert.deepEqual(index.digests,receipts.map(r=>r.digest));
+      assert.ok(!JSON.stringify(index).includes('fixture'));
+      for (const {envelope} of db.prepare('SELECT envelope FROM vault_inbox').iterate()) {
+        backup.set(digest(envelope),envelope);
+      }
     } finally { db.close(); }
   }
 
@@ -61,10 +71,21 @@ test('a lost receipt and a missing source device do not duplicate restored text 
   const receive=grants=>syncStore({db,vault,request,privateKey:target.privateKey,
     policy:collectionPolicy({...space,deviceId:'target',grants})});
   const limited=receive({record:['read']});
-  await assert.rejects(limited.pullPage(),/policy denied/);
+  await assert.rejects(limited.restore(index),/policy denied/);
   assert.equal(limited.cursor(),2);
   const receiver=receive({record:['read'],attachment:['read']});
-  assert.equal(await receiver.pullPage(),1);
+  const last=receipts.pop();
+  await assert.rejects(receiver.restore(index),/sync rejected/);
+  assert.equal(receiver.cursor(),2);
+  receipts.push(last);
+  assert.deepEqual(await receiver.restore(index),{positions:3,record:1,attachment:1});
+  await assert.rejects(receiver.recoveryIndex(),/policy denied/);
+  const first=receipts.shift();
+  await assert.rejects(receiver.restore(index),/sync rejected/);
+  assert.equal(receiver.cursor(),3);
+  await assert.rejects(receiver.pullPage(),/recovery incomplete/);
+  receipts.unshift(first);
+  assert.deepEqual(await receiver.restore(index),{positions:3,record:1,attachment:1});
   assert.equal(await receiver.pullPage(),0);
   assert.equal(receiver.cursor(),3);
   const rows=db.prepare('SELECT envelope FROM vault_inbox ORDER BY seq').all();
@@ -76,4 +97,25 @@ test('a lost receipt and a missing source device do not duplicate restored text 
   }
   assert.equal(JSON.parse(new TextDecoder().decode(restored[0])).text,'note fixture');
   assert.equal(digest(restored[1]),digest(attachment));
+
+  // Simulate loss of the entire relay. This third DB sees only the backup
+  // key, independently held index, public policy and ciphertext objects.
+  objects.clear();
+  receipts.length=0;
+  const third=new DatabaseSync(':memory:');
+  t.after(()=>third.close());
+  const archive=backupReader(index,key=>backup.get(key));
+  await assert.rejects(archive('append','data'));
+  await assert.rejects(archive('object/'+'f'.repeat(64)));
+  const offline=syncStore({db:third,vault:await createVault(trusted),request:archive,
+    privateKey:recovery.privateKey,policy:collectionPolicy({...space,deviceId:'recovery',
+      grants:{record:['read'],attachment:['read']}})});
+  const removed=backup.get(index.digests[2]);
+  backup.delete(index.digests[2]);
+  await assert.rejects(offline.restore(index));
+  assert.equal(offline.cursor(),2);
+  backup.set(index.digests[2],removed);
+  assert.deepEqual(await offline.restore(index),{positions:3,record:1,attachment:1});
+  const recovered=third.prepare('SELECT envelope FROM vault_inbox ORDER BY seq').all();
+  assert.deepEqual(recovered,rows);
 });

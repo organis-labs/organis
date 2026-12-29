@@ -1,3 +1,4 @@
+import {withdrawn} from './visibility.mjs';
 import {collectionAccess} from './collection-policy.mjs';
 import {decodeProtectedHeader} from 'jose';
 import {createHash, randomUUID} from 'node:crypto';
@@ -115,6 +116,7 @@ export function collector({db, vault, signingKey, epoch, provider, stream, appro
         db.prepare('SELECT 1 FROM vault_sent WHERE space=? AND digest=?');
       let unsent = 0, blocked = 0;
       for (const {envelope,kind} of db.prepare('SELECT envelope,kind FROM vault_events WHERE source=? AND envelope IS NOT NULL').iterate(source)) {
+        if (vault.syncSpace && withdrawn(db,vault.syncSpace,digest(envelope))) continue;
         if (vault.syncSpace && sent?.get(vault.syncSpace,digest(envelope))) continue;
         unsent++;
         if (!vault.syncSpace || !access.allows(kind,'read') || !access.allows(kind,'send')) blocked++;

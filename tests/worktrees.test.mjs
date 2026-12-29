@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 test('explicit inspection keeps detached worktree state separate from the main checkout', t => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'organis-group-')));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'organis-group-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const main = join(root, 'main');
   const linked = join(root, 'external checkout');
@@ -33,7 +33,7 @@ test('explicit inspection keeps detached worktree state separate from the main c
 test('guidance selects the common area but only current checkout and ancestor modules', async t => {
   const { mkdirSync, symlinkSync } = await import('node:fs');
   const { locateGuidance } = await import('../packages/runtime/src/guidance.mjs');
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'organis-guidance-')));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'organis-guidance-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const area = join(root, 'area');
   const main = join(area, 'main');

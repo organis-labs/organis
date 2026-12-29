@@ -67,10 +67,27 @@ until a trusted historical policy and keys are available. Do not automatically
 accept replacement credentials or policies from the server. The cursor cannot
 prove completeness against a malicious or rolled-back relay.
 
-There is no production transport or scheduled upload. Mixed key epochs can
-block search, upload and download. Repeated content at a different sequence
-number can also block downloads. See [recovery work](https://github.com/organis-labs/organis/issues/33)
-before connecting a transport.
+There is no production transport or scheduled upload. For recovery, pass
+`{authorizeHistory}` as the second argument to createVault. This trusted local
+callback receives the project identity, requested epoch, currentEpoch and
+purpose (search, export, upload or pull). Return a trusted historical
+`{policy, privateKey}` only when the current user and device have permission
+for that operation. Deny by default. A historical upload also requires explicit
+permission to share with the old recipient set. Never resolve keys from a
+relay response. The ordinary open and seal methods remain current-epoch only.
+
+Search and encrypted export include local collected records before delivery.
+An exact envelope appears once even after relay delivery. Legacy records with
+no sync space require separate migration. A missing historical grant stops
+the operation at the affected epoch. Restore access and retry. A verified
+repeat at a later sequence stores only a reference to the original digest.
+Conflicting sequences stop the pull and retain the last committed cursor.
+Do not resume from an older client after writing duplicate references.
+Streaming responses are capped at 32 KiB per page, 4 KiB per receipt and
+24 MiB per envelope. In-memory adapters must bound allocation themselves.
+
+Run `node --test tests/vault-recovery.test.mjs` with synthetic inputs.
+See [recovery work](https://github.com/organis-labs/organis/issues/33).
 
 ## Local search and lock
 

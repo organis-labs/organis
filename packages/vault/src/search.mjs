@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { decodeProtectedHeader } from 'jose';
 
 const hidden = Object.freeze({locked:true, query:'', results:Object.freeze([]), preview:null});
@@ -47,8 +48,23 @@ export function localSearch({db, projects, authenticate, acquire, render, idleMs
     arm();
     render({...hidden,locked:false});
   }
-  function records(space) {
-    return db.prepare('SELECT envelope FROM vault_inbox WHERE space=? ORDER BY seq').iterate(space);
+  function* records(space) {
+    const exists = name => db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
+    const seen = new Set();
+    const sources = [];
+    if (exists('vault_inbox')) sources.push(db.prepare('SELECT envelope, 1 AS inbox FROM vault_inbox WHERE space=? ORDER BY seq').iterate(space));
+    if (exists('vault_events')) sources.push(db.prepare('SELECT envelope FROM vault_events WHERE envelope IS NOT NULL ORDER BY rowid').iterate());
+    for (const rows of sources) for (const {envelope,inbox} of rows) {
+      guard(typeof envelope === 'string' && envelope.length <= 24 * 1024 * 1024);
+      const ref = decodeProtectedHeader(envelope);
+      if (inbox) guard(ref.space === space);
+      if (ref.space === undefined) throw new Error('Legacy record has no space; migrate separately before search or export');
+      if (ref.space !== space) continue;
+      const digest = createHash('sha256').update(envelope).digest('hex');
+      if (seen.has(digest)) continue;
+      seen.add(digest);
+      yield {envelope,ref};
+    }
   }
   async function search(query) {
     guard(visible() && typeof query==='string' && query.length<=256);
@@ -59,10 +75,9 @@ export function localSearch({db, projects, authenticate, acquire, render, idleMs
     const needle = query.trim().normalize('NFC').toLowerCase();
     render({...hidden,locked:false});
     if (!needle) return;
-    for (const {envelope} of records(project.space)) {
+    for (const {envelope,ref} of records(project.space)) {
       current(ticket);
-      const ref = decodeProtectedHeader(envelope);
-      const bytes = await vault.open(ref,envelope,privateKey);
+      const bytes = await vault.readRecord(ref,envelope,privateKey,'search');
       try {
         current(ticket);
         if (ref.kind !== 'record') continue;
@@ -84,7 +99,14 @@ export function localSearch({db, projects, authenticate, acquire, render, idleMs
     guard(await authenticate('export',project) === true);
     current(ticket);
     // No plaintext or recipient keys are exported.
-    const envelopes = Array.from(records(project.space), row=>row.envelope);
+    const envelopes = [];
+    const {vault,privateKey} = active;
+    for (const {envelope,ref} of records(project.space)) {
+      current(ticket);
+      (await vault.readRecord(ref,envelope,privateKey,'export')).fill(0);
+      current(ticket);
+      envelopes.push(envelope);
+    }
     current(ticket);
     return Object.freeze(envelopes);
   }

@@ -82,7 +82,7 @@ export async function open(policy, ref, envelope, privateKey) {
 
 // One instance per trusted local project. Persist the latest authorized epoch
 // externally before resuming after restart. No key discovery from envelopes.
-export async function createVault(initial) {
+export async function createVault(initial, {authorizeHistory} = {}) {
   async function pin(policy) {
     const copy = Object.freeze({...policy, devices:Object.freeze([...policy.devices])});
     if (copy.syncSpace !== undefined) check(typeof copy.syncSpace === 'string' && uuid.test(copy.syncSpace));
@@ -115,6 +115,33 @@ export async function createVault(initial) {
       const encrypted = await seal(active, ref, bytes, signingKey);
       check(started === generation);
       return encrypted;
+    },
+    // Explicitly authorized recovery only. Normal open() always uses the active epoch.
+    async readRecord(ref, envelope, privateKey, purpose) {
+      check(!rotating && ['search','export','upload','pull'].includes(purpose));
+      const started = generation;
+      let policy = active;
+      if (ref.epoch !== active.epoch) {
+        check(Number.isSafeInteger(ref.epoch) && ref.epoch > 0 && ref.epoch < active.epoch);
+        const grant = await authorizeHistory?.(Object.freeze({
+          syncSpace:active.syncSpace, realmId:active.realmId, logicalProjectId:active.logicalProjectId,
+          epoch:ref.epoch, currentEpoch:active.epoch, purpose
+        }));
+        if (!grant?.policy || !grant.privateKey) {
+          throw new Error(`Unavailable epoch ${ref.epoch} for ${purpose}; restore trusted policy and access, then retry`);
+        }
+        policy = await pin(grant.policy);
+        check(policy.syncSpace === active.syncSpace && policy.realmId === active.realmId &&
+          policy.logicalProjectId === active.logicalProjectId && policy.epoch === ref.epoch);
+        privateKey = grant.privateKey;
+      }
+      check(started === generation);
+      const bytes = await open(policy, ref, envelope, privateKey);
+      if (started !== generation) {
+        bytes.fill(0);
+        throw new Error('Vault policy changed; retry');
+      }
+      return bytes;
     },
     open(ref, envelope, privateKey) {
       return open(active, ref, envelope, privateKey);

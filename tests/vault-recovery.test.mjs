@@ -1,0 +1,115 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {randomUUID,createHash} from 'node:crypto';
+import {generateKeyPair} from 'jose';
+import {createVault} from '../packages/vault/src/index.mjs';
+import {collector} from '../packages/vault/src/collector.mjs';
+import {localSearch} from '../packages/vault/src/search.mjs';
+import {syncStore} from '../packages/vault/src/sync.mjs';
+
+const [old,device,recovery,writer] = await Promise.all(
+  ['RSA-OAEP-256','RSA-OAEP-256','RSA-OAEP-256','EdDSA'].map(alg=>generateKeyPair(alg)));
+const digest = text => createHash('sha256').update(text).digest('hex');
+const message = text => ({type:'event_msg',payload:{type:'user_message',message:text}});
+
+async function fixture(t) {
+  const db = new DatabaseSync(':memory:');
+  const policy = {syncSpace:randomUUID(),realmId:'test',logicalProjectId:'demo',epoch:1,
+    devices:[old.publicKey],recovery:recovery.publicKey,writer:writer.publicKey};
+  const next = {...policy,epoch:2,devices:[device.publicKey]};
+  const stream = randomUUID();
+  const vault = await createVault(policy);
+  const ingest = epoch=>collector({db,vault,signingKey:writer.privateKey,stream,epoch,provider:'codex',approve:()=>true});
+  await ingest(1).ingest(1,message('example old'));
+  await vault.rotate(next);
+  await assert.rejects(ingest(1).ingest(2,message('example stale')));
+  assert.equal(await ingest(2).ingest(2,message('example current')),'stored');
+  const grant = {policy,privateKey:old.privateKey};
+  const restart = authorizeHistory=>createVault(next,{authorizeHistory});
+  const access = await restart(()=>grant);
+  const objects = db.prepare('SELECT envelope FROM vault_events ORDER BY seq').all().map(row=>row.envelope);
+  const connect = (request,v=access)=>syncStore({db,vault:v,privateKey:device.privateKey,request});
+  t.after(()=>db.close());
+  return {db,policy,grant,access,restart,objects,connect};
+}
+
+test('offline search, export and queue require separate trusted epoch access after restart',async t=>{
+  const {db,policy,grant,restart,objects,connect} = await fixture(t);
+  const space=policy.syncSpace;
+  let view, allowed;
+  const vault=await restart(({purpose})=>purpose===allowed ? grant : null);
+  const api=localSearch({db,projects:[{...policy,space}],authenticate:async()=>true,
+    acquire:async()=>({vault,privateKey:device.privateKey}),render:v=>{view=v;}});
+  t.after(()=>api.dispose());
+  await api.unlock(space);
+  await assert.rejects(api.search('example'),/Unavailable epoch 1/);
+  allowed='search';
+  await api.search('example');
+  assert.equal(view.results.length,2);
+  await assert.rejects(api.exportAll(),/Unavailable epoch 1/);
+  allowed='export';
+  assert.deepEqual(await api.exportAll(),objects);
+  const sent=[];
+  const store=connect(async(path,body)=>{
+    assert.equal(path,'append');
+    sent.push(body);
+    return Response.json({seq:sent.length,digest:digest(body)});
+  },vault);
+  await assert.rejects(store.flush(),/Unavailable epoch 1/);
+  assert.equal(sent.length,0);
+  allowed='upload';
+  assert.equal(await store.flush(),2);
+  assert.equal(await store.flush(),0);
+  assert.deepEqual(sent,objects);
+  const wrong=await restart(()=>({...grant,policy:{...policy,logicalProjectId:'other'}}));
+  await assert.rejects(connect(null,wrong).upload(objects[0]),/Invalid vault/);
+});
+
+test('authenticated duplicate advances durable cursor without duplicating search or export',async t=>{
+  const {db,objects,connect,policy,restart,access}=await fixture(t);
+  const feed=[objects[0],objects[0],objects[1]];
+  let interrupt=true;
+  async function request(path) {
+    if (path.startsWith('after/')) {
+      const n=Number(path.slice(6));
+      return Response.json(feed.slice(n).map((body,i)=>({seq:n+i+1,digest:digest(body)})));
+    }
+    if (interrupt && path.endsWith(digest(objects[1]))) throw new Error('offline');
+    return new Response(objects.find(body=>path.endsWith(digest(body))));
+  }
+  const denied=connect(request,await restart());
+  await assert.rejects(denied.pullPage(),/Unavailable epoch 1/);
+  assert.equal(denied.cursor(),0);
+  await assert.rejects(connect(request).pullPage(),/offline/);
+  const resumed=connect(request);
+  assert.equal(resumed.cursor(),2);
+  interrupt=false;
+  assert.equal(await resumed.pullPage(),1);
+  assert.equal(await resumed.pullPage(),0);
+  assert.equal(resumed.cursor(),3);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM vault_inbox').get().n,2);
+  const space=policy.syncSpace;
+  let view;
+  const api=localSearch({db,projects:[{...policy,space}],authenticate:async()=>true,
+    acquire:async()=>({vault:access,privateKey:device.privateKey}),render:v=>{view=v;}});
+  t.after(()=>api.dispose());
+  await api.unlock(space);
+  await api.search('example');
+  assert.equal(view.results.length,2);
+  assert.deepEqual(await api.exportAll(),objects);
+});
+
+test('oversize pages, damaged objects and concurrent sequence conflicts cannot advance twice',async t=>{
+  const {connect,objects}=await fixture(t);
+  const tooBig=connect(async()=>new Response(' '.repeat(32768)+'[]'));
+  await assert.rejects(tooBig.pullPage(),/rejected/);
+  const store=(body,actual=body)=>connect(async path=>path.startsWith('after/')
+    ? Response.json([{seq:1,digest:digest(body)}]) : new Response(actual));
+  await assert.rejects(store(objects[0],'bad').pullPage(),/rejected/);
+  await assert.rejects(store('broken').pullPage());
+  assert.equal(tooBig.cursor(),0);
+  const outcomes=await Promise.allSettled(objects.map(body=>store(body).pullPage()));
+  assert.deepEqual(outcomes.map(x=>x.status).sort(),['fulfilled','rejected']);
+  assert.equal(tooBig.cursor(),1);
+});

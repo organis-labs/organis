@@ -5,7 +5,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {checkpointStore,pressureGate} from '../packages/runtime/src/checkpoint.mjs';
+import {checkpointStore,pressureGate,handlePressure} from '../packages/runtime/src/checkpoint.mjs';
 
 const task={task:'one',attempt:'a',source:'first',target:'second',expires:5000};
 const payload={plan:'fixture plan',conversation:'sample history',gitPatch:'example diff',completedTools:'tool result'};
@@ -112,4 +112,29 @@ test('lease expiry during transfer keeps the original encrypted backup',async t=
   assert.deepEqual({...original.get(token)},{...before,state:'expired'});
   current.exit='b';
   assert.deepEqual(await store.restore(replacement,'second'),payload);
+});
+
+test('critical checkpoint bypasses a stalled cache transfer and respects disk floor',async t=>{
+  const {store,current}=setup(t);
+  const limits={now:100,maxAgeMs:10,minDiskMiB:500,maxSwapMiBPerMinute:50};
+  const pending=Promise.withResolvers();
+  let snapshots=0,transfers=0;
+  const cache={spill(){ transfers++; return pending.promise; }};
+  const handle=(level,extra={})=>handlePressure({level,at:100,freeDiskMiB:1000,
+    swapMiBPerMinute:0,treeMiB:64,...extra},limits,{cache,spill:{idleMs:5,replicas:['a']},
+    store,task,capture:()=>{ snapshots++; return payload; }});
+  assert.equal(handle('normal').gate.paused,false);
+  assert.equal(handle('critical',{at:1}).gate.level,'unknown');
+  assert.equal(handle('emergency',{freeDiskMiB:10}).blocked,'insufficient-disk');
+  assert.equal(snapshots,0);
+  assert.equal(transfers,0);
+  const warning=handle('warning');
+  assert.equal(warning.gate.paused,true);
+  const {ticket}=handle('critical');
+  assert.equal(snapshots,1);
+  assert.equal(transfers,1);
+  current.exit='a';
+  assert.deepEqual(await store.restore(ticket,'second'),payload);
+  pending.resolve(null);
+  assert.equal(await warning.transfer,null);
 });

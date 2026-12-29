@@ -133,3 +133,20 @@ export function checkpointStore(db,{realm,project,key,authorize,stopped,now=Date
   }
   return Object.freeze({save,restore});
 }
+
+// The controller owns both destinations. Never wait for a cache transfer
+// before making a critical checkpoint durable. No process control here.
+export function handlePressure(sample,limits,{cache,spill,store,task,capture,signal}) {
+  const gate=pressureGate(sample,limits);
+  signal?.throwIfAborted();
+  if (!gate.paused || gate.level==='unknown') return {gate};
+  if (gate.checkpoint) {
+    if (!gate.localDisk) return {gate,blocked:'insufficient-disk'};
+    const state=capture();
+    signal?.throwIfAborted();
+    return {gate,ticket:store.save(task,state)};
+  }
+  // Only attempt eviction when the controller has supplied a placement policy.
+  if (!spill) return {gate};
+  return {gate,transfer:cache.spill({...spill,signal})};
+}

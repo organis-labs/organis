@@ -16,10 +16,91 @@ function clearDraft() {
   projectDraft.hidden = true;
 }
 
+const viewTask = document.querySelector('#view-task');
+const taskStatus = document.querySelector('#task-status');
+const taskDetails = document.querySelector('#task-details');
+let taskGeneration = 0;
+
+function resetTask() {
+  taskGeneration++;
+  taskDetails.replaceChildren();
+  taskDetails.hidden = true;
+  taskStatus.parentElement.removeAttribute('data-warning');
+  viewTask.textContent = 'View local task';
+  viewTask.disabled = true;
+  taskStatus.textContent = 'Select a trusted project above or register one in Settings.';
+}
+
+function showTask({ checkout, handoff, comparison }) {
+  const field = (name, value) => {
+    if (!value) return;
+    const label = document.createElement('dt');
+    const data = document.createElement('dd');
+    label.textContent = name;
+    data.textContent = value;
+    taskDetails.append(label, data);
+  };
+  const warnings = {
+    'transfer-required': 'Uncommitted changes need a separate transfer. Review both copies before continuing.',
+    'different-commit': 'Commits differ. Compare the checkout and the saved task before continuing.',
+    'same-commit': 'The saved commit matches this checkout.',
+    unknown: 'No verified commit comparison.'
+  };
+  taskStatus.parentElement.toggleAttribute('data-warning', ['different-commit', 'transfer-required'].includes(comparison));
+  taskStatus.textContent = warnings[comparison] + ' Read only. No agent started.';
+  const { current, journal } = handoff;
+  if (['v1', 'manual', 'legacy'].includes(current?.state)) {
+    field('Task', current.taskId);
+    field('Goal', current.goal);
+    field('Status', current.status);
+    field('Next actions', current.next);
+    field('Verification', current.verification);
+    field('Saved commit', current.commit);
+  } else {
+    const state = current?.state ?? handoff.state;
+    field('Task', state === 'missing' ? 'No saved task in this checkout.' : 'Task unavailable (' + state + ').');
+  }
+  field('Checkout', checkout.path);
+  field(checkout.detached ? 'Detached HEAD' : checkout.branch, checkout.commit || 'No commits');
+  if (journal?.state === 'ok') field('Recent journal', journal.tail);
+  taskDetails.hidden = false;
+  viewTask.textContent = 'Hide task';
+}
+
+viewTask.addEventListener('click', async () => {
+  const id = projectSelect.value;
+  if (!id || viewTask.disabled) return;
+  if (!taskDetails.hidden) {
+    resetTask();
+    enableTask();
+    return;
+  }
+  const generation = ++taskGeneration;
+  viewTask.disabled = true;
+  taskStatus.textContent = 'Reading local Git status and task notes…';
+  try {
+    const preview = await projectApi.task(id);
+    if (generation === taskGeneration && projectSelect.value === id) showTask(preview);
+  } catch {
+    if (generation === taskGeneration) taskStatus.textContent = 'Local preview unavailable. Check the registered Git folder and refresh in Settings.';
+  } finally {
+    if (generation === taskGeneration) viewTask.disabled = false;
+  }
+});
+
+function enableTask() {
+  viewTask.disabled = false;
+  taskStatus.textContent = 'Check Git and read notes offline in a trusted checkout. Previewing never resumes work.';
+}
+
 async function renderProject() {
+  resetTask();
   projectDetails.replaceChildren();
   if (!projectSelect.value) return;
   const preview = await projectApi.preview(projectSelect.value);
+  if (preview.project.status !== 'available') taskStatus.textContent = 'Project unavailable. Check the folder and refresh in Settings.';
+  else if (preview.paths.length) taskStatus.textContent = 'Preview unavailable for projects with additional path rules.';
+  else enableTask();
   const description = document.createElement('p');
   const { sandbox, approvalMode, commandNetwork } = preview.requested;
   description.textContent = `Selected project: ${projectSelect.selectedOptions[0].textContent}. Requested: ${sandbox}, ${approvalMode} approval, command network ${commandNetwork ? 'enabled' : 'disabled'}. Effective policy unavailable. ${preview.reason}`;
@@ -42,6 +123,7 @@ async function renderProject() {
 }
 
 async function refresh(selected = projectSelect.value) {
+  resetTask();
   const projects = await projectApi.list();
   projectSelect.replaceChildren(new Option('Select a project', ''));
   for (const project of projects) projectSelect.add(new Option(`${project.path} (${project.status})`, project.id));

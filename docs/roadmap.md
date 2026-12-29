@@ -451,10 +451,28 @@ collaboration, then full desktop acceptance. Preserve existing work-item IDs.
 R03, R07, R08 and inventory-only R10 can run alongside R01. R04 depends on R01/R02
 and R03; R08 must be resolved before forwarding room context to a real participant.
 R09 follows R04/R08 and proves the second adapter; R05 full acceptance follows R09.
-R11 follows the extraction gates below. No issues are created by this file.
+R11 follows the extraction gates below. Track the project memory and cross-device
+work in [Organis #29](https://github.com/organis-labs/organis/issues/29).
+Its sub-issues supplement these work items; they do not renumber them or
+authorize rollout. Use the dependency links on GitHub to select a slice.
 R12 contract work runs with R01/R08, and mobile UX design with R05; it does not wait
 for M9. R13 requires R09, M4/M7 and resolved mobile transport/platform/data policies,
 but not M8 or M5/M6. Implementation may be staged; full acceptance is M9.
+
+### Project memory integration status
+
+This branch adds local project discovery, worktree and guidance inspection,
+task previews, a display-only device inventory and an opt-in GitHub Projects
+reader. None grants execution permission. See [project identity](specs/project-identity.md)
+and [the CLI and Desktop examples](../README.md).
+
+The [vault prototype](../packages/vault/README.md) is separate from normal
+application startup. Keep live collection and synchronization disabled pending
+[recovery work](https://github.com/organis-labs/organis/issues/33).
+Search currently reads the inbox only. Test mixed key epochs across search,
+upload and download, and repeated content at distinct relay positions before
+connecting a transport. Local fixture success does not establish device failover,
+automatic recall or mobile parity.
 
 ## Parallel extraction track — preserve the working predecessors
 

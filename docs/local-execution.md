@@ -228,6 +228,8 @@ or its side effects automatically.
 
 ## Entity concepts
 
+See [project and execution identity](specs/project-identity.md) for the optional correlation contract.
+
 | Entity | M1 status | Notes |
 | --- | --- | --- |
 | room | contract-only | Only an optional `roomId` label is stored on runs. |

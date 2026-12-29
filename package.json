@@ -9,7 +9,8 @@
   "workspaces": [
     "apps/cli",
     "apps/desktop",
-    "packages/runtime"
+    "packages/runtime",
+    "packages/vault"
   ],
   "scripts": {
     "start": "electron apps/desktop",

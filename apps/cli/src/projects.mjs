@@ -1,9 +1,16 @@
+import { previewTask } from '../../../packages/runtime/src/handoff.mjs';
+import { locateGuidance } from '../../../packages/runtime/src/guidance.mjs';
+import { groupWorktrees } from '../../../packages/runtime/src/worktrees.mjs';
 import { parseArgs } from 'node:util';
 import { RuntimeError } from '../../../packages/runtime/src/contracts.mjs';
-import { ProjectRegistry } from '../../../packages/runtime/src/projects.mjs';
+import { discoverProjects, ProjectRegistry } from '../../../packages/runtime/src/projects.mjs';
 
 export async function projectCommand([command, ...args]) {
-  const signatures = { list: 0, add: 1, show: 1, remove: 1, 'set-path': 2, 'remove-path': 2 };
+  if (command === 'github') {
+    const { githubProjectCommand } = await import('./github-project.mjs');
+    return githubProjectCommand(args);
+  }
+  const signatures = { task: 1, discover: 1, list: 0, add: 1, show: 1, remove: 1, 'set-path': 2, 'remove-path': 2 };
   let parsed;
   try {
     parsed = parseArgs({ args, allowPositionals: true, options: {
@@ -15,8 +22,21 @@ export async function projectCommand([command, ...args]) {
   }
   const { values, positionals: [first, second], tokens } = parsed;
   const options = tokens.filter(token => token.kind === 'option').map(token => token.name);
-  if (parsed.positionals.length !== signatures[command] || new Set(options).size !== options.length || values['state-dir'] === '') {
-    throw new RuntimeError('INVALID_ARGUMENT', 'Use project list|add <directory>|show <id>|remove <id>|set-path <id> <path>|remove-path <id> <path-id>.');
+  const wrongCount = command === 'worktrees' ? !parsed.positionals.length
+    : command === 'guidance' ? parsed.positionals.length < 3
+    : parsed.positionals.length !== signatures[command];
+  if (wrongCount || new Set(options).size !== options.length || values['state-dir'] === '') {
+    throw new RuntimeError('INVALID_ARGUMENT', 'Use organis project --help for commands and required arguments.');
+  }
+  const previews = new Map([
+    ['task', () => previewTask(first)],
+    ['discover', () => discoverProjects(first)],
+    ['worktrees', () => groupWorktrees(parsed.positionals)],
+    ['guidance', () => locateGuidance(first, second, parsed.positionals.slice(2))]
+  ]);
+  if (previews.has(command)) {
+    console.log(JSON.stringify(await previews.get(command)(), null, values.json ? 0 : 2));
+    return;
   }
   const registry = new ProjectRegistry(values['state-dir']);
   try {

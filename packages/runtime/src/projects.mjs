@@ -73,6 +73,49 @@ async function snapshot({ identity, ...record }) {
   return { ...record, status: await availability({ ...record, identity }) };
 }
 
+// Only inspect directory entries. In particular, never resolve a .git file's
+// target: linked checkouts can refer to metadata outside the selected root.
+export async function discoverProjects(input) {
+  const root = await resolveTarget(input);
+  if (root.kind !== 'directory') throw invalid('Choose a directory to scan.');
+  const excluded = new Set(['node_modules', '.venv', '.hg', '.svn']);
+  const candidates = [];
+  const skipped = [];
+  let remaining = 50000;
+
+  async function visit(directory, depth) {
+    const skip = (target, reason) => skipped.push({ path: target, reason });
+    try {
+      if (await realpath(directory) !== directory) {
+        skip(directory, 'changed');
+        return;
+      }
+      for await (const entry of await fs.promises.opendir(directory)) {
+        if (--remaining < 0) return;
+        const child = path.join(directory, entry.name);
+        if (entry.isSymbolicLink()) skip(child, 'symbolic-link');
+        else if (entry.name === '.git') {
+          if (entry.isFile() || entry.isDirectory()) {
+            candidates.push({ path: directory, marker: entry.isFile() ? 'file' : 'directory' });
+          } else skip(child, 'unsupported-marker');
+        } else if (entry.isDirectory()) {
+          if (excluded.has(entry.name)) skip(child, 'excluded');
+          else if (depth === 8) skip(child, 'depth-limit');
+          else await visit(child, depth + 1);
+          if (remaining < 0) return;
+        }
+      }
+    } catch (error) {
+      if (!error.code) throw error;
+      skip(directory, error.code);
+    }
+  }
+  await visit(root.path, 0);
+  const byPath = (a, b) => a.path.localeCompare(b.path);
+  return { root: root.path, candidates: candidates.sort(byPath), skipped: skipped.sort(byPath),
+    truncated: remaining < 0 };
+}
+
 export class ProjectRegistry {
   #db;
 

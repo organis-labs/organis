@@ -88,6 +88,11 @@ Options:
   project: `Manage project registrations and requested path access.
 
 Usage:
+  organis project github <login> <number> <owner/repo>... --read-github
+  organis project discover <directory>  Preview Git roots without registering them.
+  organis project worktrees <directory>...  Inspect explicitly trusted Git roots.
+  organis project guidance <target> <global-file> <area>...  Preview trusted guidance paths.
+  organis project task <directory>  Inspect local notes and compare the trusted checkout.
   organis project list
   organis project add <directory>
   organis project show <project-id>
@@ -100,6 +105,8 @@ Options:
   --json                   Print compact JSON on stdout.
   --access <mode>          Requested access for set-path (default: read).
 
+GitHub preview requires a private user project and explicit repository names.
+It uses gh once per request without saving a local task list.
 The default state directory is ~/.organis/runtime. Saved access is a preference.`,
   run: `Start a local run or manage saved runs.
 
@@ -168,7 +175,7 @@ Installing requires the standalone CLI bundle and a writable install location.`
 };
 
 const groupedCommands = {
-  project: new Set(['list', 'add', 'show', 'remove', 'set-path', 'remove-path']),
+  project: new Set(['github', 'discover', 'worktrees', 'guidance', 'task', 'list', 'add', 'show', 'remove', 'set-path', 'remove-path']),
   run: new Set(['codex', 'fixture', 'list', 'show', 'events', 'deny', 'cancel', 'reconcile'])
 };
 

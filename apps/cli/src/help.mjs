@@ -113,6 +113,8 @@ Usage:
   organis project record-memory <registration-id> <task-id>  Read a reviewed JSON event from stdin.
   organis project memory <registration-id> <task-id>
   organis project evidence <registration-id> <task-id> <event-id>
+  organis project derive-task <registration-id>  Read {title,eventId,parents:[{taskId,eventId}]} on stdin.
+      Two parents require decision, rationale and next. Context only. No Git writes or session reuse.
   organis project new-task <registration-id> <title>
   organis project link-task <registration-id> <from> <to> <parent|predecessor|derived>
   organis project show <project-id>
@@ -195,7 +197,7 @@ Installing requires the standalone CLI bundle and a writable install location.`
 };
 
 const groupedCommands = {
-  project: new Set(['github', 'discover', 'worktrees', 'guidance', 'task', 'list', 'add', 'new-project', 'link-checkout', 'unlink-checkout', 'history', 'resume-preview', 'review-transfer', 'compare-transfer', 'plan', 'devices', 'register-device', 'rename-device', 'pair-device', 'retire-device', 'reregister-device', 'record-memory', 'memory', 'evidence', 'new-task', 'link-task', 'show', 'remove', 'set-path', 'remove-path']),
+  project: new Set(['github', 'discover', 'worktrees', 'guidance', 'task', 'list', 'add', 'new-project', 'link-checkout', 'unlink-checkout', 'history', 'resume-preview', 'review-transfer', 'compare-transfer', 'plan', 'devices', 'register-device', 'rename-device', 'pair-device', 'retire-device', 'reregister-device', 'record-memory', 'memory', 'evidence', 'new-task', 'derive-task', 'link-task', 'show', 'remove', 'set-path', 'remove-path']),
   run: new Set(['codex', 'fixture', 'list', 'show', 'events', 'deny', 'cancel', 'reconcile'])
 };
 

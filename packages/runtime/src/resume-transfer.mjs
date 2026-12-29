@@ -93,7 +93,7 @@ export function releaseTransfer(history,selection,{approved,inspect,now=Date.now
 // Both endpoints use a single trusted authority. No offline acquisition.
 // Approval, live inspection and confirmed process exit are supervisor inputs.
 // This module never opens a provider session or applies changes to files.
-export function transferAuthority(db,{binding,controller,generation,verifyExit,inspect,approved,now}) {
+export function transferAuthority(db,{binding,controller,generation,verifyExit,inspect,approved,resolveDirectory,now}) {
   const {hostId,checkoutId,realmId,logicalProjectId}=binding;
   function receive(bytes) {
     requireState(typeof bytes==='string' && Buffer.byteLength(bytes)<=65536,'Invalid transfer size');
@@ -118,7 +118,7 @@ export function transferAuthority(db,{binding,controller,generation,verifyExit,i
       }
       return true;
     }
-    const claims=localClaims(db,{target:hostId,controller,generation,verifyExit,permitted,now});
+    const claims=localClaims(db,{target:hostId,controller,generation,verifyExit,permitted,resolveDirectory,now});
     return Object.freeze({
       start() {
         requireState(approved(bytes)===true,'Review the exact transfer again');

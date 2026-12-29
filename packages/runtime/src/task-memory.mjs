@@ -63,6 +63,13 @@ export function taskMemory(db, { realmId, logicalProjectId, hostId } = {}, runti
       FOREIGN KEY (realm, project, task) REFERENCES graph_tasks(realm, project, id)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS task_memory_history ON task_memory(realm, project, task, seq);
+    CREATE TABLE IF NOT EXISTS task_origins (
+      realm TEXT NOT NULL, project TEXT NOT NULL, task TEXT NOT NULL,
+      event TEXT NOT NULL, parents TEXT NOT NULL,
+      PRIMARY KEY (realm, project, task), UNIQUE (realm, project, event),
+      FOREIGN KEY (realm, project, event) REFERENCES task_memory(realm, project, event),
+      FOREIGN KEY (realm, project, task) REFERENCES graph_tasks(realm, project, id)
+    ) STRICT;
     -- REPLACE can bypass DELETE triggers when recursive triggers are disabled.
     -- Suppress all replacements. The caller still checks exact replay equality.
     CREATE TRIGGER IF NOT EXISTS task_memory_no_replace BEFORE INSERT ON task_memory
@@ -117,6 +124,55 @@ export function taskMemory(db, { realmId, logicalProjectId, hostId } = {}, runti
     return { taskId, ...JSON.parse(row.body) };
   }
 
+  // Derive context only. No session, owner, verification result, code changes
+  // or access rights are inherited. A merge needs an explicit reviewed decision.
+  function derive(input) {
+    if (!fields(input,['title','eventId','parents','decision','rationale','next']) ||
+        !uuid(input.eventId) || !text(input.title) || !Array.isArray(input.parents) ||
+        ![1,2].includes(input.parents.length)) throw invalid('Select one or two reviewed events.');
+    const {title,eventId}=input;
+    const parents=Array.from(input.parents,ref=>{
+      if (!fields(ref,['taskId','eventId']) || !uuid(ref.taskId) || !uuid(ref.eventId))
+        throw invalid('Select a recorded handoff event.');
+      return {taskId:ref.taskId,eventId:ref.eventId};
+    });
+    const merge=parents.length===2;
+    if (merge && (parents[0].taskId===parents[1].taskId || !text(input.decision) ||
+        !text(input.rationale) || !list(input.next,text))) throw invalid('Review both tasks and supply a merge decision.');
+    db.exec('SAVEPOINT derive_task');
+    try {
+      const sources=parents.map(ref=>get(ref.taskId,ref.eventId));
+      const first=sources[0];
+      if (sources.some(row=>row.commit!==first.commit || row.changes!==first.changes))
+        throw invalid('Reconcile both revisions and patches before merging context.');
+      const union=field=>[...new Set(sources.flatMap(row=>row[field]))];
+      const event={eventId,status:'interrupted',goal:merge?title:first.goal,
+        decision:input.decision===undefined?first.decision:input.decision,
+        rationale:input.rationale===undefined?first.rationale:input.rationale,
+        next:input.next===undefined?first.next:input.next,files:union('files'),
+        unresolved:union('unresolved'),commit:first.commit,changes:first.changes,
+        verification:{command:'Review and verify the new task separately.',result:'not-run'}};
+      const prior=db.prepare(`SELECT o.task,o.parents,t.title FROM task_origins o JOIN graph_tasks t
+        ON t.realm=o.realm AND t.project=o.project AND t.id=o.task
+        WHERE o.realm=:realm AND o.project=:project AND o.event=:event`).get({...scope,event:eventId});
+      const refs=JSON.stringify(parents);
+      if (prior && (prior.parents!==refs || prior.title!==title)) throw invalid('Conflicting task origin.');
+      const graph=taskGraph(db,binding);
+      const taskId=prior?.task ?? graph.createTask(title).taskId;
+      const result=append(taskId,event);
+      if (!prior) {
+        for (const ref of parents) graph.link(ref.taskId,taskId,'derived');
+        db.prepare('INSERT INTO task_origins VALUES (:realm,:project,:task,:event,:parents)')
+          .run({...scope,task:taskId,event:eventId,parents:refs});
+      }
+      db.exec('RELEASE derive_task');
+      return {...result,parents,writeAllowed:false};
+    } catch (error) {
+      db.exec('ROLLBACK TO derive_task; RELEASE derive_task');
+      throw error;
+    }
+  }
+
   // Group only identical decisions AND reasons. Never overwrite a conflicting
   // decision. Every compressed entry references the original event(s) via get.
   function summaries(task) {
@@ -131,6 +187,11 @@ export function taskMemory(db, { realmId, logicalProjectId, hostId } = {}, runti
       const key = JSON.stringify([decision, rationale]);
       if (!group.decisions.has(key)) group.decisions.set(key, { decision, rationale, eventIds: [] });
       group.decisions.get(key).eventIds.push(eventId);
+    }
+    for (const row of db.prepare(`SELECT task,event,parents FROM task_origins
+      WHERE realm=:realm AND project=:project AND (:task IS NULL OR task=:task)`).iterate({...scope,task})) {
+      const group=groups.get(row.task);
+      if (group) group.origin={eventId:row.event,parents:JSON.parse(row.parents)};
     }
     const runs = runMemory(runtimeFile,binding,task);
     return Array.from(groups.values(), group => {
@@ -151,5 +212,5 @@ export function taskMemory(db, { realmId, logicalProjectId, hostId } = {}, runti
     return result;
   }
   const projectSummary = () => summaries(null).filter(group => group.count);
-  return Object.freeze({ append, get, summary, projectSummary });
+  return Object.freeze({ append, get, derive, summary, projectSummary });
 }

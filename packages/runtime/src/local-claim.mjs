@@ -37,6 +37,10 @@ function schema(db) {
   CREATE TABLE IF NOT EXISTS local_checkout_writer (
     checkout TEXT PRIMARY KEY, command TEXT UNIQUE NOT NULL REFERENCES local_claim(command)
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS local_directory_writer (
+    target TEXT NOT NULL, identity TEXT NOT NULL, command TEXT UNIQUE NOT NULL REFERENCES local_claim(command),
+    PRIMARY KEY (target,identity)
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS local_control (
     target TEXT PRIMARY KEY, controller TEXT NOT NULL, generation INTEGER NOT NULL,
     ready INTEGER NOT NULL CHECK (ready IN (0,1))
@@ -102,7 +106,7 @@ export function claimControl(db,target) {
   return Object.freeze({current,enroll,replace,recover});
 }
 
-export function localClaims(db,{target,controller,generation,permitted,verifyExit,now=Date.now}) {
+export function localClaims(db,{target,controller,generation,permitted,verifyExit,resolveDirectory,now=Date.now}) {
   identifier(target);
   identifier(controller);
   check(Number.isSafeInteger(generation) && generation>0);
@@ -110,6 +114,15 @@ export function localClaims(db,{target,controller,generation,permitted,verifyExi
   const read=db.prepare('SELECT hash,state,attempt FROM local_claim WHERE command=?');
   const insert=db.prepare('INSERT INTO local_claim VALUES (?,?,?,?,NULL)');
   const update=db.prepare('UPDATE local_claim SET state=?,attempt=? WHERE command=?');
+
+  // The controller resolves the live directory. Never accept a filesystem
+  // identity from the transfer document or use a re-linkable ID as its proxy.
+  function directory(req) {
+    check(typeof resolveDirectory==='function');
+    const identity=resolveDirectory(req.checkout,target);
+    check(typeof identity==='string' && /^[0-9]+:[1-9][0-9]*$/.test(identity));
+    return identity;
+  }
 
   // Volatile by design. A restarted controller can inspect the persisted
   // claim, but cannot reconstruct the right to invoke a launch callback.
@@ -125,6 +138,10 @@ export function localClaims(db,{target,controller,generation,permitted,verifyExi
           AND generation=? AND ready=1`).get(target,controller,generation));
       const time=now();
       check(Number.isSafeInteger(time) && time>=0 && time<req.expires && permitted(req)===true);
+      if (req.checkout) {
+        check(db.prepare(`SELECT 1 FROM local_directory_writer WHERE target=? AND identity=? AND command=?`)
+          .get(target,directory(req),req.command));
+      }
       const after=now();
       check(Number.isSafeInteger(after) && after>=time && after<req.expires);
       // The supervisor must launch synchronously while replacement is fenced.
@@ -167,12 +184,20 @@ export function localClaims(db,{target,controller,generation,permitted,verifyExi
           else if (action==='approve' && row.state==='pending') change('approved');
           else if (action==='claim' && row.state==='approved') {
             check(permitted(req)===true);
+            const identity=req.checkout ? directory(req) : null;
             const after=now();
             check(Number.isSafeInteger(after) && after>=time);
             if (after>=req.expires) change('expired');
             else {
               change('claimed',randomUUID());
               if (req.checkout) {
+                // A pre-upgrade writer has no trusted path identity. Wait for
+                // its verified exit before granting another checkout claim.
+                check(!db.prepare(`SELECT 1 FROM local_checkout_writer w
+                  LEFT JOIN local_directory_writer d USING(command)
+                  LEFT JOIN local_claim_scope s USING(command)
+                  WHERE d.command IS NULL AND (s.target=? OR s.target IS NULL)`).get(target));
+                db.prepare('INSERT INTO local_directory_writer VALUES (?,?,?)').run(target,identity,req.command);
                 db.prepare('INSERT INTO local_checkout_writer VALUES (?,?)').run(req.checkout,req.command);
               }
               acquired=true;
@@ -182,6 +207,7 @@ export function localClaims(db,{target,controller,generation,permitted,verifyExi
           if (action==='cancel' || action==='revoke') change('cancelling');
           if (action==='stopped' && row.attempt===attempt) {
             check(typeof verifyExit==='function' && verifyExit(req,attempt)===true);
+            db.prepare('DELETE FROM local_directory_writer WHERE command=?').run(req.command);
             db.prepare('DELETE FROM local_checkout_writer WHERE command=?').run(req.command);
             change(row.state==='claimed'?'finished':'cancelled');
           }

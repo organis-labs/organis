@@ -387,6 +387,7 @@ export class ProjectRegistry {
       if (operation === 'create') result = graph.createTask(...args);
       else if (operation === 'link') result = graph.link(...args);
       else if (operation === 'list') result = {binding:before,...graph.list()};
+      else if (operation === 'derive') result = taskMemory(this.#db,before).derive(...args);
       else if (operation === 'record') result = taskMemory(this.#db,before).append(...args);
       else if (operation === 'summary') result = taskMemory(this.#db,before,this.#runtimeFile).summary(...args);
       else if (operation === 'evidence') result = taskMemory(this.#db,before,this.#runtimeFile).get(...args);
@@ -397,6 +398,21 @@ export class ProjectRegistry {
       this.#db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  // Synchronous lookup for the local supervisor at claim and launch time.
+  // This value stays local and is never included in a transfer ticket.
+  directoryIdentity(checkoutId,hostId) {
+    const row=this.#db.prepare(`SELECT path,projects.identity FROM projects
+      JOIN checkout_links ON registration=id AND checkout_links.identity=projects.identity
+      CROSS JOIN local_registry WHERE checkout=? AND host_id=?`).get(checkoutId,hostId);
+    if (!row) throw invalid('Unknown checkout.');
+    try {
+      if (fs.realpathSync.native(row.path)!==row.path) throw new Error();
+      const stat=fs.lstatSync(row.path,{bigint:true});
+      if (!stat.isDirectory() || !stat.ino || row.identity!==String(stat.dev)+':'+String(stat.ino)) throw new Error();
+      return row.identity;
+    } catch { throw invalid('Checkout unavailable or replaced.'); }
   }
 
   async executionBinding(id, taskId, fileId) {

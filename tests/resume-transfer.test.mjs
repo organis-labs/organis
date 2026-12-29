@@ -35,12 +35,12 @@ function fixture(t) {
     approved.add(bytes);
     return bytes;
   }
-  function connect(binding=b,source=a) {
+  function connect(binding=b,source=a,resolveDirectory=()=>'1:42') {
     const db=new DatabaseSync(join(root,'control.db'));
     connections.push(db);
     const control=claimControl(db,binding.hostId);
     if (!control.current()) control.enroll(source.hostId);
-    return transferAuthority(db,{binding,generation:1,verifyExit:()=>true,controller:source.hostId,inspect:()=>live,
+    return transferAuthority(db,{binding,resolveDirectory,generation:1,verifyExit:()=>true,controller:source.hostId,inspect:()=>live,
       approved:bytes=>approved.has(bytes),now:()=>10}).receive;
   }
   return {a,b,live,approved,send,connect};
@@ -135,4 +135,57 @@ test('only ciphertext crosses the relay and source consent is checked again afte
   }),/changed/);
   assert.equal(relay.length,1);
   await assert.rejects(channel.open(packet,recipient.privateKey));
+});
+
+import {ProjectRegistry} from '../packages/runtime/src/projects.mjs';
+import {mkdirSync,renameSync} from 'node:fs';
+
+test('unlink and re-register never release a running physical checkout',async t=>{
+  const {a,send,connect}=fixture(t);
+  const root=mkdtempSync(join(tmpdir(),'transfer-registry-'));
+  const registry=new ProjectRegistry(join(root,'state'));
+  t.after(()=>{ registry.close(); rmSync(root,{recursive:true,force:true}); });
+  const folder=join(root,'work');
+  mkdirSync(folder);
+  const resolve=registry.directoryIdentity.bind(registry);
+  const relink=async()=>{
+    const reg=await registry.addProject(folder);
+    return registry.bindCheckout(reg.id,a.realmId,a.logicalProjectId);
+  };
+  const first=await relink();
+  const receive=binding=>connect(binding,a,resolve)(send(a,binding,id()));
+  const writer=receive(first);
+  const claim=writer.start();
+  let launches=0;
+  const launch=()=>({pid:++launches});
+  writer.launch(claim.attempt,launch);
+  registry.unlinkCheckout(first.registrationId,first.checkoutId);
+  assert.throws(()=>resolve(first.checkoutId,first.hostId));
+  const second=await relink();
+  assert.notEqual(first.checkoutId,second.checkoutId);
+  assert.throws(()=>receive(second).start(),/UNIQUE/);
+  registry.removeProject(second.registrationId);
+  const third=await relink();
+  const later=receive(third);
+  writer.revoke();
+  assert.throws(()=>later.start(),/UNIQUE/);
+  assert.equal(launches,1);
+  writer.stopped(claim.attempt);
+  const acquired=later.start();
+  assert.equal(acquired.acquired,true);
+  renameSync(folder,join(root,'previous'));
+  mkdirSync(folder);
+  assert.throws(()=>later.launch(acquired.attempt,launch),/replaced/);
+  assert.equal(launches,1);
+});
+
+test('missing directory identity or a changed identity at launch blocks spawning',t=>{
+  const {a,b,send,connect}=fixture(t);
+  let identity;
+  const target=connect(b,a,()=>identity)(send());
+  assert.throws(()=>target.start(),/claim/);
+  identity='1:22';
+  const claimed=target.start();
+  identity='1:23';
+  assert.throws(()=>target.launch(claimed.attempt,()=>assert.fail('launched')),/claim/);
 });

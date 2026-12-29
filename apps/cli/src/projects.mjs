@@ -29,7 +29,7 @@ export async function projectCommand([command, ...args]) {
   const signatures = { 'new-project': 2, 'link-checkout': 3, 'unlink-checkout': 2, history: 1, plan: 0, 'resume-preview': 4,
     'review-transfer': 6, 'compare-transfer': 1,
     devices: 1, 'register-device': 4, 'rename-device': 3, 'retire-device': 2,
-    'reregister-device': 2, 'pair-device': 2, 'record-memory': 2, memory: 2, evidence: 3, 'new-task': 2, 'link-task': 4, task: 1, discover: 1, list: 0, add: 1, show: 1, remove: 1, 'set-path': 2, 'remove-path': 2 };
+    'reregister-device': 2, 'pair-device': 2, 'record-memory': 2, memory: 2, evidence: 3, 'new-task': 2, 'derive-task': 1, 'link-task': 4, task: 1, discover: 1, list: 0, add: 1, show: 1, remove: 1, 'set-path': 2, 'remove-path': 2 };
   let parsed;
   try {
     parsed = parseArgs({ args, allowPositionals: true, options: {
@@ -109,6 +109,7 @@ export async function projectCommand([command, ...args]) {
       'record-memory': async () => registry.projectTasks(first, 'record', [second, await handoffInput()]),
       memory: () => registry.projectTasks(first, 'summary', [second]),
       evidence: () => registry.projectTasks(first, 'evidence', [second,third]),
+      'derive-task': async () => registry.projectTasks(first,'derive',[await handoffInput('Task origin')]),
       'new-task': () => registry.projectTasks(first, 'create', [second]),
       'link-task': () => registry.projectTasks(first, 'link', [second, third, fourth]),
       list: async () => ({ projects: await registry.list() }),

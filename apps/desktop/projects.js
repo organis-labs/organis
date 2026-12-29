@@ -120,7 +120,12 @@ function showTask({ checkout, handoff, comparison, history }) {
     for (const entry of history.memory ?? []) {
       const {latest} = entry;
       field('Handoff', entry.taskId + ' · ' + entry.comparison);
-      field('Last decision', latest.decision);
+      if (entry.execution) {
+        const run = entry.execution.latest;
+        field('Latest execution', run.state + ' · ' + run.eventId);
+        if (run.ownershipRetained) field('Execution warning', 'Confirm termination before retrying.');
+      }
+      field(latest.source === 'runtime' ? 'Review required' : 'Last decision', latest.decision);
       field('Reason', latest.rationale);
       field('Evidence', latest.eventId);
       field('Unresolved', latest.unresolved.join('\n'));

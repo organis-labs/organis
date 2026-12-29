@@ -79,6 +79,11 @@ storage, including the macOS Keychain entry associated with each profile.
 | `status [--json]` | Show Organis version, platform and feature availability without contacting Codex. |
 | `project list` | List saved projects. |
 | `project add <directory>` | Register an absolute project path on this host. |
+| `project history <registration-id>` | Inspect the checkout, local task links, execution history and handoff evidence. |
+| `project resume-preview <registration-id> <task-id> <target-host-uuid> <provider>` | Compare routes without resuming a session. |
+| `project review-transfer <registration-id> <task-id> <target-host-uuid> <target-checkout-uuid> <provider> <controller-generation>` | Print [sensitive review JSON](transfer-review.md) locally. No delivery. |
+| `project compare-transfer <registration-id>` | Compare a local review document from stdin. No permission is granted. |
+| `project plan` | Read a task graph and access declarations on stdin. Report ready tasks and blockers without dispatch. |
 | `project show <project-id>` | Show the project, registered paths and requested policy. |
 | `project remove <project-id>` | Remove the project and its path registrations. |
 | `project set-path <project-id> <path> [--access read\|write\|deny]` | Save requested access to an absolute path. The default is `read`. |
@@ -124,6 +129,31 @@ The fixture accepts `--mode complete|fail|wait` (default `complete`),
 submission. See the [local execution contract](local-execution.md) for lifecycle
 and recovery behavior, and the [CLI update instructions](../README.md#cli-updates)
 for upgrade requirements.
+
+### Preview work in dependency order
+
+Pipe a JSON document like this one to `organis project plan --json`.
+Use task IDs from the same graph. List file access with relative paths.
+Read-only reviews can run together when their inputs do not overlap writes.
+
+```json
+{
+  "snapshot": {
+    "tasks": [{"taskId":"build"},{"taskId":"review"}],
+    "edges": [{"kind":"predecessor","from":"build","to":"review"}]
+  },
+  "specs": [
+    {"taskId":"build","stage":"execute","state":"pending","attempts":0,"reads":[],"writes":["src"]},
+    {"taskId":"review","stage":"review","state":"pending","attempts":0,"reads":["src"],"writes":[]}
+  ],
+  "options": {"slots":2}
+}
+```
+
+Only `build` is ready. After a verified completion, change its state to
+`done` and recompute the plan. This preview neither starts work nor changes
+a GitHub project. Recheck permissions, claims and resource availability
+before execution.
 
 ### Read-only Codex preview
 

@@ -50,9 +50,13 @@ export function syncStore({db, vault, privateKey, request, policy}) {
      PRIMARY KEY(space,seq), FOREIGN KEY(space,digest) REFERENCES vault_inbox(space,digest)) STRICT;
      CREATE TABLE IF NOT EXISTS vault_sent (
      space TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(space,digest)) STRICT`);
-  const cursor = () => db.prepare(`SELECT max(
+  const position = db.prepare(`SELECT max(
     coalesce((SELECT max(seq) FROM vault_inbox WHERE space=?),0),
-    coalesce((SELECT max(seq) FROM vault_duplicates WHERE space=?),0)) AS n`).get(space,space).n;
+    coalesce((SELECT max(seq) FROM vault_duplicates WHERE space=?),0)) AS n`);
+  const cursor = () => {
+    access.requireBound();
+    return position.get(space,space).n;
+  };
   function commit(seq,digest,envelope) {
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -90,6 +94,7 @@ export function syncStore({db, vault, privateKey, request, policy}) {
     return receipt;
   }
   async function flush() {
+    access.requireRead();
     // Never send a legacy envelope or an envelope intended for a different project.
     let count = 0;
     const seen = db.prepare('SELECT 1 FROM vault_sent WHERE space=? AND digest=?');

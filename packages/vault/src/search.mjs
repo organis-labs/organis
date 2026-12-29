@@ -35,6 +35,10 @@ export function localSearch({db, projects, authenticate, acquire, render, idleMs
   }
   function current(ticket) {
     guard(visible() && ticket === revision);
+    // A policy may have been adopted by another SQLite connection after
+    // an unscoped view was opened. Never leave its old results on screen.
+    try { active.access.requireCurrent(); }
+    catch (error) { lock(); throw error; }
   }
   async function unlock(space) {
     lock();
@@ -73,6 +77,7 @@ export function localSearch({db, projects, authenticate, acquire, render, idleMs
   async function search(query) {
     guard(visible() && typeof query==='string' && query.length<=256);
     const ticket = ++revision;
+    current(ticket);
     const {project,vault,privateKey,access} = active;
     arm();
     const results = [];
@@ -101,6 +106,7 @@ export function localSearch({db, projects, authenticate, acquire, render, idleMs
   async function exportAll() {
     guard(visible());
     const ticket = ++revision;
+    current(ticket);
     const {project} = active;
     guard(await authenticate('export',project) === true);
     current(ticket);

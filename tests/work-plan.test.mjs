@@ -1,0 +1,116 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { taskGraph } from '../packages/runtime/src/task-graph.mjs';
+import { planWork } from '../packages/runtime/src/work-plan.mjs';
+
+const task = taskId => ({ taskId, title: 'Example' });
+const work = (writes = [], extra = {}) => ({
+  state: 'pending', attempts: 0, stage: 'execute', reads: [], writes, ...extra
+});
+const snapshot = { tasks: ['a','b','c','d'].map(task), edges: [] };
+const options = { slots: 4 };
+const states = result => Object.fromEntries(result.tasks.map(row => [row.taskId, row.state]));
+
+test('uses real scoped graph edges and waits only for explicit prerequisites', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const graph = taskGraph(db, { realmId: 'example', logicalProjectId: 'demo' });
+  const [a,b,c,d] = ['plan','execute','review','reference'].map(name => graph.createTask(name).taskId);
+  graph.link(a,b,'parent');
+  graph.link(a,d,'derived');
+  graph.link(b,c,'predecessor');
+  const specs = new Map([[a,work([], {stage:'plan'})], [b,work(['src/main'])],
+    [c,work([], {stage:'review', reads:['src/main']})], [d,work()]]);
+  const first = planWork(graph.list(), specs, options);
+  assert.deepEqual(first.ready, [a,b,d]);
+  assert.equal(first.tasks.find(row => row.taskId === c).by, b);
+  assert.equal(specs.get(b).state, 'pending');
+  specs.set(b, work([], {state:'done'}));
+  assert.ok(planWork(graph.list(), specs, options).ready.includes(c));
+});
+
+test('GitHub snapshot deduplicates dependencies, respects closed and external blockers and rejects missing data', () => {
+  const issues = snapshot.tasks.map(item => ({ ...item, state:'OPEN', blockedBy:[], hasExternalBlockers:false }));
+  const input = { projectId:'project', tasks:issues };
+  issues[0].state = 'CLOSED';
+  issues[1].blockedBy = ['a','a'];
+  issues[2].hasExternalBlockers = true;
+  issues[3].blockedBy = ['c'];
+  const specs = new Map([['b',work()], ['c',work()], ['d',work()]]);
+  assert.deepEqual(states(planWork(input, specs, options)), {a:'done', b:'ready', c:'external', d:'waiting'});
+  assert.throws(() => planWork({...input, tasks:[...issues, issues[0]]}, specs));
+  issues[1].blockedBy = ['missing'];
+  assert.throws(() => planWork(input, specs));
+  delete issues[1].blockedBy;
+  assert.throws(() => planWork(input, specs));
+});
+
+test('running writers, parent directories, normalized aliases and read scopes constrain parallelism', () => {
+  const specs = new Map([
+    ['a',work(['Src/café/demo'])], ['b',work(['src/cafe\u0301'], {state:'running'})],
+    ['c',work([], {stage:'review', reads:['src/café']})], ['d',work(['src/café2'])]
+  ]);
+  assert.deepEqual(states(planWork(snapshot,specs,options)), {a:'conflict', b:'running', c:'conflict', d:'ready'});
+  assert.equal(states(planWork(snapshot,specs)).d,'capacity');
+  specs.set('b',work(['src/café']));
+  assert.deepEqual(planWork(snapshot,specs,options).ready, ['a','d']);
+  for (const path of ['../escape','C:/temp','a\\b','/root','a//b','a.']) {
+    specs.set('a',work([path]));
+    assert.throws(() => planWork(snapshot,specs,options));
+  }
+  specs.set('a',work(['file'], {stage:'review'}));
+  assert.throws(() => planWork(snapshot,specs,options));
+});
+
+test('retries are bounded, terminal failures propagate, and stopped plans offer no work', () => {
+  const input = {...snapshot, edges:[['a','b'],['b','c']].map(([from,to]) => ({from,to,kind:'predecessor'}))};
+  const specs = new Map(snapshot.tasks.map(({taskId}) => [taskId,work()]));
+  specs.set('a',work([], {state:'failed', attempts:1}));
+  assert.deepEqual(states(planWork(input,specs,options)), {a:'failed',b:'blocked',c:'blocked',d:'ready'});
+  assert.deepEqual(planWork(input,specs,{...options,maxRetries:1}).ready,['a','d']);
+  specs.set('a',work([], {state:'cancelled'}));
+  assert.equal(states(planWork(input,specs,options)).c,'blocked');
+  specs.set('d',work([], {state:'running'}));
+  const stopped = planWork(input,specs,{...options,stopped:true});
+  assert.deepEqual(stopped.ready,[]);
+  assert.equal(states(stopped).d,'running');
+  input.edges.push({from:'c',to:'a',kind:'predecessor'});
+  assert.throws(() => planWork(input,specs,options),/Cyclic/);
+});
+
+test('missing local assignments are not permission to schedule or skip dependencies', () => {
+  const input = {...snapshot, edges:[{from:'a',to:'b',kind:'predecessor'}]};
+  const specs = new Map([['b',work()], ['c',work([], {stage:'review', reads:['same']})],
+    ['d',work([], {stage:'plan', reads:['same']})]]);
+  assert.deepEqual(states(planWork(input,specs,options)), {a:'unassigned', b:'waiting', c:'ready', d:'ready'});
+  assert.deepEqual(planWork(input,specs,{...options,stopped:true}).ready,[]);
+  specs.set('outside',work());
+  assert.throws(() => planWork(input,specs,options));
+  specs.delete('outside');
+  specs.set('a',work(['same'], {state:'running'}));
+  specs.set('b',work(['same'], {state:'running'}));
+  assert.throws(() => planWork(input,specs,options));
+});
+
+test('one extra attempt cannot bypass a retry cap by switching back to pending', () => {
+  const specs = new Map([['a',work([], {state:'pending', attempts:2})]]);
+  assert.equal(states(planWork(snapshot,specs,{maxRetries:1})).a,'failed');
+  assert.deepEqual(planWork(snapshot,specs,{maxRetries:2}).ready,['a']);
+  for (const invalid of [{maxRetries:-1},{slots:0},{stopped:'no'}]) {
+    assert.throws(() => planWork(snapshot,specs,invalid));
+  }
+});
+
+test('CLI previews a supplied snapshot without registering or executing tasks',async()=>{
+  const {spawnSync}=await import('node:child_process');
+  const input={snapshot,specs:snapshot.tasks.map(row=>({...row,...work(['src/common'])})),options};
+  const run=()=>spawnSync(process.execPath,['apps/cli/src/main.mjs','project','plan','--json'],
+    {input:JSON.stringify(input),encoding:'utf8',timeout:10000});
+  const result=run();
+  assert.equal(result.status,0,result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).ready,['a']);
+  assert.ok(!result.stdout.includes('src/common'));
+  input.specs.push(input.specs[0]);
+  assert.equal(run().status,2);
+});

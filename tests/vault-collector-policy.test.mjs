@@ -167,3 +167,81 @@ test('separate realms never mix in search, export or dispatch from a shared data
   await assert.rejects(receiver.pullPage(),/sync rejected/);
   assert.equal(receiver.cursor(),0);
 });
+
+test('revoked collection cannot consume positions before or after an approval denial',async t=>{
+  const db=memory(t);
+  const policy=grant();
+  const source=collector({...input,db,policy,approve:()=>{policy.revoke();return false;}});
+  await assert.rejects(source.ingest(1,event('retry me')),/policy denied/);
+  await assert.rejects(source.ingest(2,event('retry later')),/policy denied/);
+  await assert.rejects(source.ingestLines(['invalid']),/policy denied/);
+  const retry=collector({...input,db,policy:grant()});
+  assert.deepEqual(retry.status(),{through:0,last:0,gaps:[]});
+  assert.equal(await retry.ingest(1,event('retry me')),'stored');
+  assert.equal(await retry.ingest(2,event('retry later')),'stored');
+  await assert.rejects(source.ingest(1,event('duplicate')),/policy denied/);
+});
+
+test('adopting a policy also closes old metadata paths and clears a stale search',async t=>{
+  const db=memory(t);
+  const source=collector({...input,db});
+  const store=syncStore({...connection,db,request:()=>assert.fail('no transport')});
+  await source.ingest(1,event('example'));
+  let view;
+  const api=localSearch({db,projects:[{...ids,space:ids.syncSpace}],authenticate:async()=>true,
+    acquire:async()=>connection,render:v=>{view=v;}});
+  t.after(()=>api.dispose());
+  await api.unlock(ids.syncSpace);
+  await api.search('example');
+  assert.equal(view.results.length,1);
+  collector({...input,db,policy:grant()});
+  await assert.rejects(source.ingest(1,event('duplicate')),/policy denied/);
+  assert.throws(()=>source.status(),/policy denied/);
+  assert.throws(()=>source.pending(),/policy denied/);
+  assert.throws(()=>store.cursor(),/policy denied/);
+  await assert.rejects(api.exportAll(),/policy denied/);
+  assert.deepEqual(view,{locked:true,query:'',results:[],preview:null});
+});
+
+test('an already revoked handle cannot claim a previously unbound space',t=>{
+  const db=memory(t);
+  const policy=grant();
+  policy.revoke();
+  assert.throws(()=>collector({...input,db,policy}),/policy denied/);
+  const other=collectionPolicy({...ids,deviceId:'fixture-new',grants:{record:['read']}});
+  assert.doesNotThrow(()=>collector({...input,db,policy:other}));
+});
+
+test('a copied stream in another sync space cannot observe or consume attachment positions',async t=>{
+  const db=memory(t);
+  const owner=collectionPolicy({...ids,grants:{attachment:['read','send']}});
+  const first=collector({...input,db,policy:owner});
+  await first.ingest(1,{type:'attachment',mime:'text/plain',bytes:Buffer.from('attachment example')});
+  const nextIds={...ids,syncSpace:randomUUID()};
+  const nextVault=await createVault({...nextIds,epoch:1,writer:writer.publicKey,devices:[device.publicKey],recovery:recovery.publicKey});
+  const second=collector({...input,db,vault:nextVault});
+  assert.deepEqual(second.status(),{through:0,last:0,gaps:[]});
+  assert.deepEqual(second.pending(),{unsent:0,blocked:0});
+  assert.equal(await second.ingest(1,event('example')),'stored');
+  assert.deepEqual(first.pending(),{unsent:1,blocked:0});
+  assert.deepEqual(second.pending(),{unsent:1,blocked:0});
+  assert.equal(await collector({...input,db,policy:owner}).ingest(1,event('example')),'duplicate');
+});
+
+test('pre-scope encrypted queues retain their original position only in the matching space',async t=>{
+  const db=memory(t);
+  const policy=grant();
+  const first=collector({...input,db,policy});
+  await first.ingest(1,event('preserve me'));
+  await first.ingest(2,{type:'tool_result'});
+  const legacy=digest(JSON.stringify([ids.realmId,ids.logicalProjectId,input.stream,input.provider]));
+  db.prepare('UPDATE vault_events SET source=?').run(legacy);
+  const reopened=collector({...input,db,policy});
+  assert.equal(reopened.status().through,2);
+  assert.equal(await reopened.ingest(1,event('duplicate')),'duplicate');
+  const local=await createVault({...ids,syncSpace:undefined,epoch:1,writer:writer.publicKey,
+    devices:[device.publicKey],recovery:recovery.publicKey});
+  assert.equal(collector({...input,db,vault:local}).status().last,0);
+  assert.equal(await reopened.ingest(3,event('additional')),'stored');
+  assert.deepEqual(reopened.pending(),{unsent:2,blocked:0});
+});

@@ -35,6 +35,7 @@ export function collectionPolicy({realmId,logicalProjectId,syncSpace,deviceId,gr
     },
   });
   policies.set(policy,{realmId,logicalProjectId,syncSpace,deviceId,
+    active:()=>!revoked,
     subscribe(fn) {
       requirePolicy(!revoked);
       listeners.add(fn);
@@ -52,7 +53,7 @@ export function collectionAccess(db,vault,policy) {
   const space = hash(syncSpace === undefined ? ['local',realmId,logicalProjectId] : ['sync',syncSpace]);
   const scope = policies.get(policy);
   if (policy !== undefined) {
-    requirePolicy(scope && scope.realmId === realmId && scope.logicalProjectId === logicalProjectId &&
+    requirePolicy(scope?.active() && scope.realmId === realmId && scope.logicalProjectId === logicalProjectId &&
       scope.syncSpace === syncSpace);
     db.exec('CREATE TABLE IF NOT EXISTS vault_collection_scope (space TEXT PRIMARY KEY, owner TEXT NOT NULL) STRICT');
   }
@@ -64,11 +65,19 @@ export function collectionAccess(db,vault,policy) {
     requirePolicy(saved?.owner === owner);
   };
   check();
+  function requireCurrent() {
+    check();
+    requirePolicy(!scope || scope.active());
+  }
   function allows(kind,action) {
     check();
     return !scope || policy.allows(kind,action);
   }
   return {
+    // Existing bound callers can still observe a blocked queue after revocation.
+    // An old unbound handle must never inspect the newly scoped metadata.
+    requireBound:check,
+    requireCurrent,
     allows,
     subscribe:scope?.subscribe,
     require(kind,action) { requirePolicy(allows(kind,action)); },

@@ -99,6 +99,11 @@ Usage:
   organis project link-checkout <registration-id> <realm-uuid> <project-uuid>
   organis project unlink-checkout <registration-id> <checkout-uuid>
   organis project history <registration-id>
+  organis project resume-preview <registration-id> <task-id> <target-host-uuid> <codex|claude>
+  organis project review-transfer <registration-id> <task-id> <target-host-uuid> <target-checkout-uuid> <codex|claude> <controller-generation>
+      Print local review JSON with goal and next steps. Expires in five minutes. No send.
+  organis project compare-transfer <registration-id>  Read review JSON on stdin. No approval or write.
+  organis project plan  Preview dependencies and file conflicts from JSON on stdin. No dispatch.
   organis project devices <registration-id>  Show local realm metadata only.
   organis project register-device <registration-id> <device-id> <agent|execution-only> <label>
   organis project rename-device <registration-id> <device-id> <label>
@@ -190,7 +195,7 @@ Installing requires the standalone CLI bundle and a writable install location.`
 };
 
 const groupedCommands = {
-  project: new Set(['github', 'discover', 'worktrees', 'guidance', 'task', 'list', 'add', 'new-project', 'link-checkout', 'unlink-checkout', 'history', 'devices', 'register-device', 'rename-device', 'pair-device', 'retire-device', 'reregister-device', 'record-memory', 'memory', 'evidence', 'new-task', 'link-task', 'show', 'remove', 'set-path', 'remove-path']),
+  project: new Set(['github', 'discover', 'worktrees', 'guidance', 'task', 'list', 'add', 'new-project', 'link-checkout', 'unlink-checkout', 'history', 'resume-preview', 'review-transfer', 'compare-transfer', 'plan', 'devices', 'register-device', 'rename-device', 'pair-device', 'retire-device', 'reregister-device', 'record-memory', 'memory', 'evidence', 'new-task', 'link-task', 'show', 'remove', 'set-path', 'remove-path']),
   run: new Set(['codex', 'fixture', 'list', 'show', 'events', 'deny', 'cancel', 'reconcile'])
 };
 

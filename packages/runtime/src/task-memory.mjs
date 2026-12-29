@@ -1,4 +1,5 @@
 import { RuntimeError } from './contracts.mjs';
+import { runMemory } from './run-memory.mjs';
 import { taskGraph } from './task-graph.mjs';
 
 const invalid = message => new RuntimeError('INVALID_ARGUMENT', message);
@@ -50,7 +51,8 @@ export function compareMemory(event, checkout) {
 
 // A local, explicit handoff journal, separate from manually edited notes. Never
 // infer ownership from a path or a commit. The caller validates checkout linkage.
-export function taskMemory(db, { realmId, logicalProjectId } = {}) {
+export function taskMemory(db, { realmId, logicalProjectId, hostId } = {}, runtimeFile) {
+  const binding = { realmId, logicalProjectId, hostId };
   taskGraph(db, { realmId, logicalProjectId });
   const scope = { realm: realmId, project: logicalProjectId };
   db.exec(`
@@ -102,6 +104,13 @@ export function taskMemory(db, { realmId, logicalProjectId } = {}) {
   }
 
   function get(taskId, eventId) {
+    if (uuid(taskId) && typeof eventId === 'string' && eventId.startsWith('run:') && uuid(eventId.slice(4))) {
+      const task = db.prepare('SELECT 1 FROM graph_tasks WHERE realm=? AND project=? AND id=?')
+        .get(realmId,logicalProjectId,taskId);
+      const evidence = task && runMemory(runtimeFile,binding,taskId,eventId.slice(4)).get(taskId);
+      if (!evidence) throw invalid('Unknown run evidence.');
+      return evidence.latest;
+    }
     if (!uuid(taskId) || !uuid(eventId)) throw invalid('Invalid task or event ID.');
     const row = find.get({ ...scope, task: taskId, event: eventId });
     if (!row) throw invalid('Unknown handoff event.');
@@ -123,7 +132,16 @@ export function taskMemory(db, { realmId, logicalProjectId } = {}) {
       if (!group.decisions.has(key)) group.decisions.set(key, { decision, rationale, eventIds: [] });
       group.decisions.get(key).eventIds.push(eventId);
     }
-    return Array.from(groups.values(), group => ({ ...group, decisions: [...group.decisions.values()] }));
+    const runs = runMemory(runtimeFile,binding,task);
+    return Array.from(groups.values(), group => {
+      const summary = { ...group, decisions: [...group.decisions.values()] };
+      const execution = runs.get(group.taskId);
+      if (!execution) return summary;
+      // Keep reviewed evidence primary. A successful exit alone says nothing
+      // about the checkout, test results or the user's decisions.
+      return { ...summary, latest:summary.latest ?? execution.latest,
+        count:summary.count+execution.count, execution };
+    });
   }
 
   function summary(taskId) {

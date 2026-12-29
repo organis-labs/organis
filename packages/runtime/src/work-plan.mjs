@@ -1,0 +1,120 @@
+import { RuntimeError } from './contracts.mjs';
+
+function requirePlan(ok) {
+  if (!ok) throw new RuntimeError('INVALID_ARGUMENT', 'Incomplete or inconsistent work plan.');
+}
+
+const id = value => typeof value === 'string' && value.length > 0 && value.length <= 256 &&
+  value.trim() === value && value.isWellFormed() && !/[\x00-\x1f\x7f]/.test(value);
+
+// The caller resolves aliases and establishes a single workspace boundary.
+// These are logical paths only. Reject ambiguous forms even on case-sensitive hosts.
+function pathKey(path) {
+  requirePlan(typeof path === 'string' && path.length <= 4096 && path.isWellFormed());
+  const parts = path.split('/');
+  requirePlan(parts.every(part => id(part) && !/[\\:*?"<>|]/.test(part) && !part.endsWith('.')));
+  return path.normalize('NFC').toUpperCase();
+}
+
+function access(spec) {
+  const { reads, writes, stage } = spec;
+  requirePlan(['plan', 'execute', 'review'].includes(stage));
+  requirePlan([reads, writes].every(list => Array.isArray(list) && list.length <= 256));
+  requirePlan(stage === 'execute' || !writes.length);
+  return { reads: Array.from(reads, pathKey), writes: Array.from(writes, pathKey) };
+}
+
+function overlaps(left, right) {
+  return left.some(a => right.some(b => a === b || a.startsWith(b + '/') || b.startsWith(a + '/')));
+}
+
+function conflict(a, b) {
+  return overlaps(a.writes, b.writes) || overlaps(a.writes, b.reads) || overlaps(a.reads, b.writes);
+}
+
+// Input is a complete taskGraph.list() or githubProjectCommand preview, plus
+// separate trusted local state and file scopes. Titles and issue bodies are never
+// instructions. This function does not dispatch jobs, reserve files or grant rights.
+export function planWork(snapshot, specs, { slots = 1, maxRetries = 0, stopped = false } = {}) {
+  requirePlan(Array.isArray(snapshot?.tasks) && specs instanceof Map &&
+    Number.isSafeInteger(slots) && slots > 0 && Number.isSafeInteger(maxRetries) &&
+    maxRetries >= 0 && typeof stopped === 'boolean');
+  const remote = Object.hasOwn(snapshot, 'projectId');
+  requirePlan(remote ? id(snapshot.projectId) && !Object.hasOwn(snapshot, 'edges') : Array.isArray(snapshot.edges));
+  const nodes = new Map();
+  for (const task of snapshot.tasks) {
+    requirePlan(id(task?.taskId) && !nodes.has(task.taskId));
+    if (remote) {
+      requirePlan(['OPEN', 'CLOSED'].includes(task.state) && typeof task.hasExternalBlockers === 'boolean' &&
+        Array.isArray(task.blockedBy));
+    } else requirePlan(!Object.hasOwn(task, 'blockedBy') && !Object.hasOwn(task, 'hasExternalBlockers'));
+    const spec = specs.get(task.taskId);
+    const row = { taskId: task.taskId, stage: spec?.stage ?? null };
+    const node = { row, task, parents: new Set(), children: new Set() };
+    nodes.set(task.taskId, node);
+    if (!spec) {
+      row.state = remote && task.state === 'CLOSED' ? 'done' : 'unassigned';
+      continue;
+    }
+    const { state, attempts } = spec;
+    requirePlan(['pending', 'running', 'done', 'failed', 'cancelled'].includes(state) &&
+      Number.isSafeInteger(attempts) && attempts >= 0 && (state !== 'failed' || attempts > 0));
+    requirePlan(!remote || task.state !== 'CLOSED' || state === 'done');
+    node.scope = access(spec);
+    row.state = state === 'failed' && attempts <= maxRetries ? 'pending' : state;
+    if (row.state === 'pending' && attempts > maxRetries) row.state = 'failed';
+  }
+  for (const key of specs.keys()) requirePlan(nodes.has(key));
+
+  function connect(from, to, kind) {
+    requirePlan(nodes.has(from) && nodes.has(to) && from !== to &&
+      ['predecessor', 'parent', 'derived'].includes(kind));
+    // Hierarchy and provenance do not imply an execution dependency.
+    if (kind !== 'predecessor') return;
+    nodes.get(to).parents.add(from);
+    nodes.get(from).children.add(to);
+  }
+  if (remote) {
+    for (const task of snapshot.tasks) for (const parent of task.blockedBy) connect(parent, task.taskId, 'predecessor');
+  } else {
+    for (const { from, to, kind } of snapshot.edges) connect(from, to, kind);
+  }
+
+  const order = [], active = [];
+  for (const node of nodes.values()) {
+    node.remaining = node.parents.size;
+    if (!node.remaining) order.push(node);
+    if (node.row.state === 'running') {
+      requirePlan(!active.some(other => conflict(node.scope, other.scope)));
+      active.push(node);
+    }
+  }
+  for (const node of order) {
+    for (const child of node.children) {
+      const next = nodes.get(child);
+      if (--next.remaining === 0) order.push(next);
+    }
+  }
+  if (order.length !== nodes.size) throw new RuntimeError('INVALID_ARGUMENT', 'Cyclic work dependencies.');
+
+  const ready = [];
+  for (const { row, task, parents, scope } of order) {
+    if (row.state !== 'pending') continue;
+    const dependencies = Array.from(parents, key => nodes.get(key).row);
+    const failure = dependencies.find(dep => ['failed', 'cancelled', 'blocked'].includes(dep.state));
+    const waiting = dependencies.find(dep => dep.state !== 'done');
+    const busy = active.find(other => conflict(scope, other.scope));
+    if (stopped) row.state = 'stopped';
+    else if (failure) Object.assign(row, { state: 'blocked', by: failure.taskId });
+    else if (task.hasExternalBlockers) row.state = 'external';
+    else if (waiting) Object.assign(row, { state: 'waiting', by: waiting.taskId });
+    else if (busy) Object.assign(row, { state: 'conflict', by: busy.row.taskId });
+    else if (active.length >= slots) row.state = 'capacity';
+    else {
+      row.state = 'ready';
+      ready.push(row.taskId);
+      active.push({ row, scope });
+    }
+  }
+  return { ready, tasks: order.map(node => node.row) };
+}

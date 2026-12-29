@@ -288,8 +288,8 @@ export class ProjectRegistry {
       else if (operation === 'link') result = graph.link(...args);
       else if (operation === 'list') result = {binding:before,...graph.list()};
       else if (operation === 'record') result = taskMemory(this.#db,before).append(...args);
-      else if (operation === 'summary') result = taskMemory(this.#db,before).summary(...args);
-      else if (operation === 'evidence') result = taskMemory(this.#db,before).get(...args);
+      else if (operation === 'summary') result = taskMemory(this.#db,before,this.#runtimeFile).summary(...args);
+      else if (operation === 'evidence') result = taskMemory(this.#db,before,this.#runtimeFile).get(...args);
       else throw invalid('Unknown task operation.');
       this.#db.exec('COMMIT');
       return result;
@@ -338,7 +338,7 @@ export class ProjectRegistry {
     }
     if (history) {
       history.runs = this.#recentRuns(binding);
-      history.memory = taskMemory(this.#db,binding).projectSummary().map(summary => ({
+      history.memory = taskMemory(this.#db,binding,this.#runtimeFile).projectSummary().map(summary => ({
         ...summary, comparison:compareMemory(summary.latest,preview.checkout)
       }));
     }

@@ -1,4 +1,5 @@
 import {collectionAccess} from './collection-policy.mjs';
+import {decodeProtectedHeader} from 'jose';
 import {createHash, randomUUID} from 'node:crypto';
 
 const sensitive = /(?:password|passphrase|secret|credential|authorization|api[-_ ]?key|token|bearer|private key|cookie|sk-|gh[pousr]_|github_pat_|AKIA|https?:\/\/[^/\s]+@|[a-z0-9+/_-]{32,})/i;
@@ -31,6 +32,27 @@ function extract(provider, event) {
   if (bytes.length <= limit) return {kind:'record',bytes};
 }
 
+// Old queues used a stream digest without syncSpace. Retain their position only
+// for a matching space. Header metadata selects a cursor, never authorizes data.
+// Do not guess ownership of mixed queues or reassign their excluded positions.
+function streamSource(db,parts,space) {
+  const scoped = digest(JSON.stringify([...parts,space ?? null]));
+  const legacy = digest(JSON.stringify(parts));
+  const rows = db.prepare('SELECT envelope FROM vault_events WHERE source=? AND envelope IS NOT NULL');
+  let found = false, prior;
+  for (const {envelope} of rows.iterate(legacy)) {
+    const header = decodeProtectedHeader(envelope);
+    if (found && prior !== header.space) throw new Error('Mixed legacy stream requires migration');
+    found = true;
+    prior = header.space;
+  }
+  if (found) return prior === space ? legacy : scoped;
+  // No recorded space exists for an exclusions-only legacy queue. Preserve
+  // its original local cursor, never expose it through a synced handle.
+  if (space === undefined && db.prepare('SELECT 1 FROM vault_events WHERE source=?').get(legacy)) return legacy;
+  return scoped;
+}
+
 // One trusted, externally allocated stream UUID per project/provider/session.
 // Caller supplies a local SQLite database and the expected contiguous line numbers.
 // Neither the event nor a remote response can approve its own content.
@@ -40,16 +62,17 @@ export function collector({db, vault, signingKey, epoch, provider, stream, appro
     || !Number.isSafeInteger(epoch) || epoch < 1) throw new Error('Invalid stream');
   const {realmId, logicalProjectId} = vault;
   const access = collectionAccess(db,vault,policy);
-  const source = digest(JSON.stringify([realmId,logicalProjectId,stream,provider]));
   db.exec(`CREATE TABLE IF NOT EXISTS vault_events (
     source TEXT NOT NULL, seq INTEGER NOT NULL, recordId TEXT UNIQUE,
     kind TEXT, epoch INTEGER, envelope TEXT, PRIMARY KEY(source,seq)) STRICT`);
+  const source = streamSource(db,[realmId,logicalProjectId,stream,provider],vault.syncSpace);
   const seen = db.prepare('SELECT 1 FROM vault_events WHERE source=? AND seq=?');
   const insert = db.prepare(`INSERT INTO vault_events VALUES (?,?,?,?,?,?)
     ON CONFLICT(source,seq) DO NOTHING`);
   const reader = {
     async ingest(seq, event) {
       if (!Number.isSafeInteger(seq) || seq < 1) throw new Error('Invalid position');
+      access.requireCurrent();
       if (seen.get(source, seq)) return 'duplicate';
       const kind = event?.type === 'attachment' ? 'attachment' : 'record';
       const item = access.allows(kind,'read') ? extract(provider, event) : undefined;
@@ -66,14 +89,18 @@ export function collector({db, vault, signingKey, epoch, provider, stream, appro
           }
         } finally { item.bytes.fill(0); }
       }
+      // A denial or exclusion after revocation must leave the position retryable.
+      access.requireCurrent();
       if (!insert.run(source,seq,...row).changes) return 'duplicate';
       return row[0] ? 'stored' : 'excluded';
     },
     async ingestLines(lines, first = 1) {
+      access.requireCurrent();
       if (!Number.isSafeInteger(first) || first < 1 || typeof lines === 'string') throw new Error('Invalid source');
       const counts = {stored:0, excluded:0, duplicate:0, malformed:0};
       let seq = first;
       for await (const line of lines) {
+        access.requireCurrent();
         if (typeof line !== 'string' || line.length > 2 * limit) throw new Error('Invalid line');
         let event;
         try { event = JSON.parse(line); }
@@ -83,6 +110,7 @@ export function collector({db, vault, signingKey, epoch, provider, stream, appro
       return {...counts, resumeAt:seq};
     },
     pending() {
+      access.requireBound();
       const sent = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vault_sent'").get() &&
         db.prepare('SELECT 1 FROM vault_sent WHERE space=? AND digest=?');
       let unsent = 0, blocked = 0;
@@ -94,6 +122,7 @@ export function collector({db, vault, signingKey, epoch, provider, stream, appro
       return {unsent,blocked};
     },
     status() {
+      access.requireCurrent();
       const gaps = [];
       let last = 0;
       for (const {seq} of db.prepare('SELECT seq FROM vault_events WHERE source=? ORDER BY seq').iterate(source)) {

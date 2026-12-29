@@ -113,3 +113,54 @@ test('oversize pages, damaged objects and concurrent sequence conflicts cannot a
   assert.deepEqual(outcomes.map(x=>x.status).sort(),['fulfilled','rejected']);
   assert.equal(tooBig.cursor(),1);
 });
+
+test('a new process must reacquire scope and past access to search and flush a disk queue',async t=>{
+  const {mkdtempSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {fileURLToPath}=await import('node:url');
+  const {execFileSync}=await import('node:child_process');
+  const {exportJWK,importJWK}=await import('jose');
+  const {collectionPolicy}=await import('../packages/vault/src/collection-policy.mjs');
+  const dir=mkdtempSync(join(tmpdir(),'vault-reopen-'));
+  let db,api;
+  t.after(()=>{
+    api?.dispose();
+    if (db?.isOpen) db.close();
+    rmSync(dir,{recursive:true,force:true});
+  });
+  const path=join(dir,'offline.sqlite');
+  const scope={syncSpace:randomUUID(),realmId:'test',logicalProjectId:'demo',deviceId:'fixture'};
+  const keys=await Promise.all([old,device,recovery].map(pair=>exportJWK(pair.publicKey)));
+  const child=fileURLToPath(new URL('./fixtures/vault-offline-writer.mjs',import.meta.url));
+  const publicKey=execFileSync(process.execPath,[child],{
+    input:JSON.stringify({path,scope,keys}),encoding:'utf8',timeout:30000
+  });
+  const base={...scope,writer:await importJWK(JSON.parse(publicKey),'EdDSA'),recovery:recovery.publicKey};
+  let allowed=false;
+  const vault=await createVault({...base,epoch:2,devices:[device.publicKey]},{
+    authorizeHistory:()=>allowed ? {policy:{...base,epoch:1,devices:[old.publicKey]},privateKey:old.privateKey} : null
+  });
+  db=new DatabaseSync(path);
+  const sent=[];
+  const connection={db,vault,privateKey:device.privateKey,request:async(route,body)=>{
+    assert.equal(route,'append');
+    sent.push(body);
+    return Response.json({seq:sent.length,digest:digest(body)});
+  }};
+  assert.throws(()=>syncStore(connection),/policy denied/);
+  const policy=collectionPolicy({...scope,grants:{record:['read','send']}});
+  const store=syncStore({...connection,policy});
+  await assert.rejects(store.flush(),/Unavailable epoch 1/);
+  assert.equal(sent.length,0);
+  allowed=true;
+  let view;
+  api=localSearch({db,projects:[{...scope,space:scope.syncSpace}],authenticate:async()=>true,
+    acquire:async()=>({...connection,policy}),render:v=>{view=v;}});
+  await api.unlock(scope.syncSpace);
+  await api.search('offline sample');
+  assert.equal(view.results.length,2);
+  assert.equal(await store.flush(),2);
+  assert.equal(await store.flush(),0);
+  assert.deepEqual(await api.exportAll(),sent);
+});

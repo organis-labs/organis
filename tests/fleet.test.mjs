@@ -70,10 +70,14 @@ test('agent health distinguishes re-login, listener loss, permission gaps, stale
 
 test('retirement persists across restarts and never revives old observers or task ownership',t=>{
   const temp = mkdtempSync(join(tmpdir(),'organis-fleet-'));
-  t.after(()=>rmSync(temp,{force:true,recursive:true}));
+  let first, second;
+  t.after(()=>{
+    if (second?.isOpen) second.close();
+    if (first?.isOpen) first.close();
+    rmSync(temp,{force:true,recursive:true});
+  });
   const file = join(temp,'fleet.sqlite');
-  const first = new DatabaseSync(file);
-  t.after(()=>first.close());
+  first = new DatabaseSync(file);
   const a = fleet(first,settings);
   a.register(host);
   a.pair('node');
@@ -81,7 +85,7 @@ test('retirement persists across restarts and never revives old observers or tas
   handle.report(sample);
   const job = {taskId:'one',deviceId:'node',state:'queued'};
   a.recordTask(job);
-  const second = new DatabaseSync(file);
+  second = new DatabaseSync(file);
   assert.equal(fleet(second,settings).snapshot().devices[0].status,'ready');
   fleet(second,settings).retire('node');
   second.close();

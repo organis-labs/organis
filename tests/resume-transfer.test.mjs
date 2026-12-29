@@ -10,7 +10,12 @@ import {reviewTransfer,transferAuthority} from '../packages/runtime/src/resume-t
 
 function fixture(t) {
   const root=mkdtempSync(join(tmpdir(),'transfer-'));
-  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const connections=[];
+  t.after(()=>{
+    // Windows keeps the fixture directory locked until every handle closes.
+    for (const db of connections) if (db.isOpen) db.close();
+    rmSync(root,{recursive:true,force:true});
+  });
   const shared={realmId:id(),logicalProjectId:id()};
   const a={...shared,hostId:id(),checkoutId:id()}, b={...shared,hostId:id(),checkoutId:id()};
   const task=id(),commit='a'.repeat(40),changes='sha256:'+'b'.repeat(64);
@@ -32,7 +37,7 @@ function fixture(t) {
   }
   function connect(binding=b,source=a) {
     const db=new DatabaseSync(join(root,'control.db'));
-    t.after(()=>db.close());
+    connections.push(db);
     const control=claimControl(db,binding.hostId);
     if (!control.current()) control.enroll(source.hostId);
     return transferAuthority(db,{binding,generation:1,verifyExit:()=>true,controller:source.hostId,inspect:()=>live,

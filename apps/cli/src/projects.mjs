@@ -10,7 +10,8 @@ export async function projectCommand([command, ...args]) {
     const { githubProjectCommand } = await import('./github-project.mjs');
     return githubProjectCommand(args);
   }
-  const signatures = { task: 1, discover: 1, list: 0, add: 1, show: 1, remove: 1, 'set-path': 2, 'remove-path': 2 };
+  const signatures = { 'new-project': 2, 'link-checkout': 3, 'unlink-checkout': 2, history: 1,
+    'new-task': 2, 'link-task': 4, task: 1, discover: 1, list: 0, add: 1, show: 1, remove: 1, 'set-path': 2, 'remove-path': 2 };
   let parsed;
   try {
     parsed = parseArgs({ args, allowPositionals: true, options: {
@@ -20,7 +21,7 @@ export async function projectCommand([command, ...args]) {
   } catch (error) {
     throw new RuntimeError('INVALID_ARGUMENT', error.message);
   }
-  const { values, positionals: [first, second], tokens } = parsed;
+  const { values, positionals: [first, second, third, fourth], tokens } = parsed;
   const options = tokens.filter(token => token.kind === 'option').map(token => token.name);
   const wrongCount = command === 'worktrees' ? !parsed.positionals.length
     : command === 'guidance' ? parsed.positionals.length < 3
@@ -41,6 +42,12 @@ export async function projectCommand([command, ...args]) {
   const registry = new ProjectRegistry(values['state-dir']);
   try {
     const actions = {
+      'new-project': () => registry.bindCheckout(first, second),
+      'link-checkout': () => registry.bindCheckout(first, second, third),
+      'unlink-checkout': () => registry.unlinkCheckout(first, second),
+      history: () => registry.taskPreview(first),
+      'new-task': () => registry.projectTasks(first, 'create', [second]),
+      'link-task': () => registry.projectTasks(first, 'link', [second, third, fourth]),
       list: async () => ({ projects: await registry.list() }),
       add: async () => ({ project: await registry.addProject(first) }),
       show: () => registry.preview(first),

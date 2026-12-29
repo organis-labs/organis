@@ -95,6 +95,12 @@ Usage:
   organis project task <directory>  Inspect local notes and compare the trusted checkout.
   organis project list
   organis project add <directory>
+  organis project new-project <registration-id> <realm-uuid>
+  organis project link-checkout <registration-id> <realm-uuid> <project-uuid>
+  organis project unlink-checkout <registration-id> <checkout-uuid>
+  organis project history <registration-id>
+  organis project new-task <registration-id> <title>
+  organis project link-task <registration-id> <from> <to> <parent|predecessor|derived>
   organis project show <project-id>
   organis project remove <project-id>
   organis project set-path <project-id> <path> [--access read|write|deny]
@@ -111,7 +117,7 @@ The default state directory is ~/.organis/runtime. Saved access is a preference.
   run: `Start a local run or manage saved runs.
 
 Usage:
-  organis run codex <project-id> --prompt <text> [--executable <absolute-path>] [--model <id>]
+  organis run codex <project-id> --prompt <text> [--task-id <uuid>] [--executable <absolute-path>] [--model <id>]
   organis run fixture --workspace <directory> [--mode complete|fail|wait]
       [--duration <ms>] [--scope trusted-workspace] [--command-id <uuid>]
   organis run list
@@ -139,7 +145,7 @@ not confirm it. Inspect the run with organis run show <run-id>.`,
   'run codex': `Run one read-only Codex task for a registered project.
 
 Usage:
-  organis run codex <project-id> --prompt <text> [--executable <absolute-path>] [--model <id>]
+  organis run codex <project-id> --prompt <text> [--task-id <uuid>] [--executable <absolute-path>] [--model <id>]
       [--state-dir <directory>] [--command-id <uuid>] [--show-approval] [--json]
 
 Uses signed-in Codex CLI ${codexVersionRange} and a read-only,

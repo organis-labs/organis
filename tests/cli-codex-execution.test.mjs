@@ -291,3 +291,36 @@ test('a new MCP configuration detected after thread creation prevents turn submi
   assert(!events.some(event => event.type === 'codex_turn_started'));
   assert(events.some(event => event.type === 'codex_containment_unverified'));
 });
+
+test('explicit local task survives two separate synthetic Codex attempts', {timeout:30000}, async t => {
+  const {start,query,registration} = await setup(t);
+  const {randomUUID} = await import('node:crypto');
+  const binding = await query('project','new-project',registration.id,randomUUID());
+  const {taskId} = await query('project','new-task',registration.id,'Synthetic task');
+  const attempts = [];
+  for (let i=0;i<2;i++) {
+    const launched = start('complete',['--prompt',prompt,'--task-id',taskId]);
+    const {run} = await launched.next();
+    await launched.next();
+    assert.equal((await launched.closed)[0],0);
+    assert.equal(run.taskId,taskId);
+    attempts.push(run);
+  }
+  assert.notEqual(attempts[0].id,attempts[1].id);
+  assert.notEqual(attempts[0].attemptId,attempts[1].attemptId);
+  const {execFileSync} = await import('node:child_process');
+  execFileSync('git',['init','-q','-b','main',registration.path],{env:{...process.env,GIT_CONFIG_NOSYSTEM:'1',
+    GIT_CONFIG_GLOBAL:path.join(registration.path,'empty-config')}});
+  const {history} = await query('project','history',registration.id);
+  assert.equal(history.runs.length,2);
+  for (const [index,run] of history.runs.entries()) {
+    assert.equal(run.checkoutId,binding.checkoutId);
+    assert.equal(run.taskId,taskId);
+    assert.equal(run.attemptId,attempts[1-index].attemptId);
+    assert.equal(run.runId,attempts[1-index].id);
+    assert.equal(run.session.provider,'codex');
+    assert.equal(run.session.originHostId,binding.hostId);
+    assert.ok(run.session.sessionId);
+  }
+  assert.ok(!JSON.stringify(history).includes(prompt));
+});

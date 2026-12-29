@@ -186,7 +186,7 @@ export class LocalRuntime {
   }
 
   /** @param {import('./execution-types.mjs').CodexRequest} options @returns {Promise<import('./execution-types.mjs').AcceptedRun>} */
-  async startCodex({ projectId, prompt, executable, model, commandId, profile, fileChangeWorkspaceId, roomId, participantId } = {}) {
+  async startCodex({ projectId, taskId, prompt, executable, model, commandId, profile, fileChangeWorkspaceId, roomId, participantId } = {}) {
     if (this.#closing || this.#closed) throw new RuntimeError('RUNTIME_CLOSED', 'The runtime is closed.');
     if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > 16384) {
       throw new RuntimeError('INVALID_ARGUMENT', 'The Codex prompt must contain 1 to 16384 UTF-8 bytes.');
@@ -203,12 +203,12 @@ export class LocalRuntime {
     if (model !== undefined && !isAgentModelId(model)) {
       throw new RuntimeError('INVALID_ARGUMENT', 'Use a valid Codex model ID.');
     }
-    const target = await this.#codexWorkspace(projectId);
+    const target = await this.#codexWorkspace(projectId, taskId);
     const fileChange = fileChangeWorkspaceId !== undefined;
     if (fileChange && target.fileId !== fileChangeWorkspaceId) {
       throw new RuntimeError('SCOPE_DENIED', 'The project changed. Select the file again.');
     }
-    const payloadHash = hash({ kind: 'startCodex', projectId, fileId: target.fileId, prompt, executable: executable ?? null, profile,
+    const payloadHash = hash({ kind: 'startCodex', ...(target.binding ? {binding:target.binding} : {}), projectId, fileId: target.fileId, prompt, executable: executable ?? null, profile,
       ...(model === undefined ? {} : { model }), ...(fileChange ? { fileChange } : {}), ...(roomId ? { roomId, participantId } : {}) });
     return this.#enqueue(target, { kind: 'startCodex', commandId, roomId, participantId, mode: CODEX_MODE, durationMs: CODEX_DURATION_MS, scope: 'read-only',
       payloadHash, codex: { projectId, executable, model, prompt, profile, fileId: target.fileId, fileChange } });
@@ -277,20 +277,24 @@ export class LocalRuntime {
     }));
   }
 
-  async #codexWorkspace(projectId) {
+  async #codexWorkspace(projectId, taskId) {
     const { ProjectRegistry } = await import('./projects.mjs');
     const registry = new ProjectRegistry(this.#stateDir);
     let registration;
-    try { registration = await registry.codexTarget(projectId); } finally { registry.close(); }
+    let binding;
+    try {
+      registration = await registry.codexTarget(projectId);
+      if (taskId !== undefined) binding = await registry.executionBinding(projectId,taskId,registration.fileId);
+    } finally { registry.close(); }
     const target = this.#resolveWorkspace(registration.workspace);
     if (target.fileId !== registration.fileId) throw new RuntimeError('INVALID_WORKSPACE', 'The project registration changed.');
-    return target;
+    return binding ? {...target,binding} : target;
   }
 
-  #enqueue({ canonical, key, fileId }, { kind, commandId, mode, durationMs, scope, roomId, participantId, payloadHash, codex }) {
+  #enqueue({ canonical, key, fileId, binding }, { kind, commandId, mode, durationMs, scope, roomId, participantId, payloadHash, codex }) {
     if (this.#closing || this.#closed) throw new RuntimeError('RUNTIME_CLOSED', 'The runtime is closed.');
     const ids = {
-      runId: randomUUID(), taskId: randomUUID(), attemptId: randomUUID(), commandId: commandId ?? randomUUID(),
+      runId: randomUUID(), taskId: binding?.taskId ?? randomUUID(), attemptId: randomUUID(), commandId: commandId ?? randomUUID(),
       roomId: roomId ?? randomUUID(), participantId: participantId ?? randomUUID()
     };
     const result = this.#db(() => this.#store.tx(() => {
@@ -319,7 +323,7 @@ export class LocalRuntime {
         ids.commandId, kind, payloadHash, ids.runId, stamp);
       store.run('DELETE FROM workspaces WHERE key=? OR file_id=?', key, fileId);
       store.run('INSERT INTO workspaces(key,file_id,path,busy_run_id) VALUES(?,?,?,?)', key, fileId, canonical, ids.runId);
-      store.addEvent(ids.runId, 'run_created', { mode, durationMs, scope });
+      store.addEvent(ids.runId, 'run_created', { mode, durationMs, scope, ...(binding ? {binding} : {}) });
       return { duplicate: false, run: this.#snapshot(ids.runId) };
     }));
     if (result.duplicate) return result;

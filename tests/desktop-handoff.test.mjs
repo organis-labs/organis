@@ -86,3 +86,16 @@ test('desktop keeps missing local notes distinct from read failures', async () =
   assert.doesNotMatch(ui.status.textContent, /private path/);
   assert.ok(ui.details.hidden);
 });
+
+test('linked project history is displayed as text and cleared on checkout change', async () => {
+  const ui = await renderer(async () => ({...result,history:{
+    binding:{logicalProjectId:'project-id',checkoutId:'checkout-id'},
+    tasks:[{taskId:'one',title:'<b>Title</b>'}],edges:[{from:'one',to:'two',kind:'parent'}]
+  }}));
+  await ui.select('example');
+  await ui.button.click();
+  const values = ui.details.children.map(item=>item.textContent);
+  for (const value of ['project-id','checkout-id','<b>Title</b>','one → two']) assert.ok(values.includes(value));
+  await ui.select('offline');
+  assert.equal(ui.details.children.length,0);
+});

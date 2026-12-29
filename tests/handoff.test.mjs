@@ -95,3 +95,91 @@ test('offline task CLI selects one worktree and flags changes even at the same H
   writeFileSync(join(main, 'untracked.txt'), 'test');
   assert.equal(preview(main).comparison, 'transfer-required');
 });
+
+test('linked handoff files cannot expose a second name for an outside file', async t => {
+  const { linkSync } = await import('node:fs');
+  const root = temporary(t);
+  const context = join(root, '.ai-context');
+  mkdirSync(context);
+  writeFileSync(join(root, 'outside'), 'synthetic');
+  linkSync(join(root, 'outside'), join(context, 'journal.md'));
+  assert.deepEqual((await readHandoff(root)).journal, { state: 'unsafe' });
+});
+
+test('replacing the context directory with a junction cannot expose an outside journal', async t => {
+  const { default: fs } = await import('node:fs/promises');
+  const { renameSync } = await import('node:fs');
+  const root = temporary(t);
+  const context = join(root, '.ai-context');
+  const outside = join(root, 'outside');
+  mkdirSync(context);
+  mkdirSync(outside);
+  writeFileSync(join(outside, 'journal.md'), 'synthetic');
+  const { lstat, open } = fs;
+  let swapped = false;
+  let reads = 0;
+  t.mock.method(fs, 'lstat', async (file, ...args) => {
+    const entry = await lstat(file, ...args);
+    if (file === context && !swapped) {
+      swapped = true;
+      renameSync(context, join(root, 'saved'));
+      symlinkSync(outside, context, 'junction');
+    }
+    return entry;
+  });
+  t.mock.method(fs, 'open', async (...args) => {
+    const handle = await open(...args);
+    t.mock.method(handle, 'read', () => { reads++; throw new Error('outside read'); });
+    return handle;
+  });
+  const result = await readHandoff(root);
+  assert.equal(swapped, true);
+  assert.equal(reads, 0);
+  assert.deepEqual(result.journal, { state: 'unsafe' });
+});
+
+test('opening a replaced regular file cannot expose its contents', async t => {
+  const { default: fs } = await import('node:fs/promises');
+  const { renameSync } = await import('node:fs');
+  const root = temporary(t);
+  const context = join(root, '.ai-context');
+  mkdirSync(context);
+  const journal = join(context, 'journal.md');
+  writeFileSync(journal, 'original');
+  const { open } = fs;
+  let swapped = false;
+  t.mock.method(fs, 'open', async (file, ...args) => {
+    if (file === journal) {
+      renameSync(file, join(context, 'saved'));
+      writeFileSync(journal, 'replaced');
+      swapped = true;
+    }
+    return open(file, ...args);
+  });
+  assert.deepEqual((await readHandoff(root)).journal, { state: 'unsafe' });
+  assert.equal(swapped, true);
+});
+
+test('a FIFO swapped in during open never waits for a writer', { skip: process.platform === 'win32' }, t => {
+  // Bound the child lifetime even if a regression blocks a libuv worker.
+  const root = temporary(t);
+  const context = join(root, '.ai-context');
+  mkdirSync(context);
+  writeFileSync(join(context, 'current.md'), 'original');
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import fs from 'node:fs/promises';
+    import { execFileSync } from 'node:child_process';
+    import assert from 'node:assert/strict';
+    import { readHandoff } from './packages/runtime/src/handoff.mjs';
+    const {open} = fs;
+    let swapped = false;
+    fs.open = async (file, ...args) => {
+      await fs.unlink(file);
+      execFileSync('mkfifo', [file]);
+      swapped = true;
+      return open(file, ...args);
+    };
+    assert.deepEqual((await readHandoff(process.argv[1])).current, {state: 'unsafe'});
+    assert.equal(swapped, true);
+  `, root], { timeout: 10000, killSignal: 'SIGKILL' });
+});

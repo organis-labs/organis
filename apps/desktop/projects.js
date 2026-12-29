@@ -31,7 +31,7 @@ function resetTask() {
   taskStatus.textContent = 'Select a trusted project above or register one in Settings.';
 }
 
-function showTask({ checkout, handoff, comparison }) {
+function showTask({ checkout, handoff, comparison, history }) {
   const field = (name, value) => {
     if (!value) return;
     const label = document.createElement('dt');
@@ -59,6 +59,15 @@ function showTask({ checkout, handoff, comparison }) {
   } else {
     const state = current?.state ?? handoff.state;
     field('Task', state === 'missing' ? 'No saved task in this checkout.' : 'Task unavailable (' + state + ').');
+  }
+  if (history) {
+    field('Project ID', history.binding.logicalProjectId);
+    field('Checkout ID', history.binding.checkoutId);
+    for (const task of history.tasks) field(task.taskId, task.title);
+    for (const run of history.runs ?? []) {
+      field(run.state, [run.taskId,run.checkoutId,run.runId,run.attemptId,run.session?.sessionId].filter(Boolean).join(' · '));
+    }
+    for (const edge of history.edges) field(edge.kind, edge.from + ' → ' + edge.to);
   }
   field('Checkout', checkout.path);
   field(checkout.detached ? 'Detached HEAD' : checkout.branch, checkout.commit || 'No commits');

@@ -41,6 +41,25 @@ test('only explicitly linked checkouts share the task graph; replacement cannot 
     assert.equal(first.checkout.dirty,false);
     assert.equal(second.handoff.journal.tail,'Synthetic journal');
     assert.equal(first.handoff.state,'missing');
+    const event = {eventId:randomUUID(),status:'interrupted',goal:'Verify',decision:'Wait',rationale:'Pending CI',
+      files:['pending.txt'],verification:{command:'npm test',result:'pass'},unresolved:['CI'],next:['Read CI'],
+      commit:first.checkout.commit,changes:'clean'};
+    function record() {
+      return JSON.parse(execFileSync(process.execPath,['apps/cli/src/main.mjs','project','record-memory',
+        a,parent.taskId,'--state-dir',state,'--json'],{input:JSON.stringify(event),encoding:'utf8'}));
+    }
+    assert.equal(record().duplicate,false);
+    assert.equal(record().duplicate,true);
+    assert.equal(cli('memory',b,parent.taskId).count,1);
+    assert.deepEqual(cli('evidence',b,parent.taskId,event.eventId),{taskId:parent.taskId,...event});
+    assert.equal((await registry.taskPreview(b)).history.memory[0].comparison,'transfer-required');
+    assert.equal(cli('history',a).history.memory[0].comparison,'same-commit');
+    assert.equal((await registry.taskPreview(b)).handoff.journal.tail,'Synthetic journal');
+    const fleet = cli('register-device',a,'device-1','execution-only','Builder');
+    assert.equal(fleet.devices[0].status,'registered');
+    assert.equal(cli('pair-device',a,'device-1').devices[0].paired,true);
+    assert.deepEqual(cli('devices',b).devices[0].permissions,[]);
+    assert.equal(cli('retire-device',a,'device-1').devices[0].status,'retired');
     await assert.rejects(registry.bindCheckout(b,randomUUID(),binding.logicalProjectId));
     await assert.rejects(registry.projectTasks(a,'link',[child.taskId,parent.taskId,'derived']));
     assert.throws(()=>registry.unlinkCheckout(b,binding.checkoutId));
@@ -48,6 +67,8 @@ test('only explicitly linked checkouts share the task graph; replacement cannot 
     const isolated = await registry.bindCheckout(b,randomUUID(),binding.logicalProjectId);
     assert.notEqual(isolated.checkoutId,link.checkoutId);
     assert.deepEqual((await registry.projectTasks(b)).tasks,[]);
+    assert.deepEqual(cli('devices',b).devices,[]);
+    assert.deepEqual((await registry.taskPreview(b)).history.memory,[]);
     renameSync(main,join(root,'saved'));
     mkdirSync(main);
     await assert.rejects(registry.projectTasks(a));

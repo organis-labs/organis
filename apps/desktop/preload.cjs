@@ -73,6 +73,8 @@ contextBridge.exposeInMainWorld('organisInventory', Object.freeze({
 contextBridge.exposeInMainWorld('organisProjects', Object.freeze({
   list: () => ipcRenderer.invoke('projects:list'),
   /** @param {string} id */
+  devices: id => ipcRenderer.invoke('projects:devices', id),
+  /** @param {string} id */
   task: id => ipcRenderer.invoke('projects:task', id),
   /** @param {string} id */
   preview: id => ipcRenderer.invoke('projects:preview', id),

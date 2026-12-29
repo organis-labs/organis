@@ -20,6 +20,56 @@ const viewTask = document.querySelector('#view-task');
 const taskStatus = document.querySelector('#task-status');
 const taskDetails = document.querySelector('#task-details');
 let taskGeneration = 0;
+const deviceButton = document.querySelector('#view-devices');
+const devices = document.querySelector('#device-details');
+let deviceGeneration = 0;
+
+function resetDevices() {
+  deviceGeneration++;
+  deviceButton.disabled = true;
+  deviceButton.textContent = 'View realm devices';
+  devices.hidden = true;
+  devices.replaceChildren();
+}
+
+deviceButton.addEventListener('click', async () => {
+  const id = projectSelect.value;
+  if (!id || deviceButton.disabled) return;
+  if (!devices.hidden) {
+    resetDevices();
+    deviceButton.disabled = false;
+    return;
+  }
+  const ticket = ++deviceGeneration;
+  deviceButton.disabled = true;
+  const field = (label,detail) => {
+    const dt = document.createElement('dt'), dd = document.createElement('dd');
+    dt.textContent = label;
+    dd.textContent = detail;
+    devices.append(dt,dd);
+  };
+  try {
+    const snapshot = await projectApi.devices(id);
+    if (ticket !== deviceGeneration || projectSelect.value !== id) return;
+    field('Controller',snapshot.controllerId);
+    field('Scope',snapshot.realmId + ' · Offline snapshot. No execution access granted.');
+    for (const device of snapshot.devices) {
+      field(device.label, [device.deviceId,device.role,device.status,'generation ' + device.generation,
+        device.version ?? 'Unknown version',device.lastSeen === null ? 'Never seen' : new Date(device.lastSeen).toLocaleString()].join(' · '));
+      for (const key of ['tools','models','skills','permissions']) field(key,device[key].join(', ') || 'None reported');
+    }
+    for (const task of snapshot.tasks) {
+      field(task.state,[task.parentTaskId,task.taskId,task.deviceId,'generation ' + task.generation,task.failure].filter(Boolean).join(' · '));
+    }
+  } catch {
+    if (ticket !== deviceGeneration || projectSelect.value !== id) return;
+    devices.replaceChildren();
+    field('Unavailable','Choose a linked project with an available checkout.');
+  }
+  devices.hidden = false;
+  deviceButton.textContent = 'Hide devices';
+  deviceButton.disabled = false;
+});
 
 function resetTask() {
   taskGeneration++;
@@ -67,6 +117,15 @@ function showTask({ checkout, handoff, comparison, history }) {
     for (const run of history.runs ?? []) {
       field(run.state, [run.taskId,run.checkoutId,run.runId,run.attemptId,run.session?.sessionId].filter(Boolean).join(' · '));
     }
+    for (const entry of history.memory ?? []) {
+      const {latest} = entry;
+      field('Handoff', entry.taskId + ' · ' + entry.comparison);
+      field('Last decision', latest.decision);
+      field('Reason', latest.rationale);
+      field('Evidence', latest.eventId);
+      field('Unresolved', latest.unresolved.join('\n'));
+      field('Next', latest.next.join('\n'));
+    }
     for (const edge of history.edges) field(edge.kind, edge.from + ' → ' + edge.to);
   }
   field('Checkout', checkout.path);
@@ -103,13 +162,14 @@ function enableTask() {
 }
 
 async function renderProject() {
+  resetDevices();
   resetTask();
   projectDetails.replaceChildren();
   if (!projectSelect.value) return;
   const preview = await projectApi.preview(projectSelect.value);
   if (preview.project.status !== 'available') taskStatus.textContent = 'Project unavailable. Check the folder and refresh in Settings.';
   else if (preview.paths.length) taskStatus.textContent = 'Preview unavailable for projects with additional path rules.';
-  else enableTask();
+  else { enableTask(); deviceButton.disabled = false; }
   const description = document.createElement('p');
   const { sandbox, approvalMode, commandNetwork } = preview.requested;
   description.textContent = `Selected project: ${projectSelect.selectedOptions[0].textContent}. Requested: ${sandbox}, ${approvalMode} approval, command network ${commandNetwork ? 'enabled' : 'disabled'}. Effective policy unavailable. ${preview.reason}`;
@@ -132,6 +192,7 @@ async function renderProject() {
 }
 
 async function refresh(selected = projectSelect.value) {
+  resetDevices();
   resetTask();
   const projects = await projectApi.list();
   projectSelect.replaceChildren(new Option('Select a project', ''));

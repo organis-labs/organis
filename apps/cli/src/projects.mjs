@@ -5,13 +5,27 @@ import { parseArgs } from 'node:util';
 import { RuntimeError } from '../../../packages/runtime/src/contracts.mjs';
 import { discoverProjects, ProjectRegistry } from '../../../packages/runtime/src/projects.mjs';
 
+async function handoffInput() {
+  if (process.stdin.isTTY) throw new RuntimeError('INVALID_ARGUMENT', 'Pipe one JSON event on stdin.');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    size += chunk.length;
+    if (size > 65536) throw new RuntimeError('INVALID_ARGUMENT', 'Handoff exceeds 64 KiB.');
+    chunks.push(chunk);
+  }
+  try { return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks))); }
+  catch { throw new RuntimeError('INVALID_ARGUMENT', 'Invalid handoff JSON.'); }
+}
+
 export async function projectCommand([command, ...args]) {
   if (command === 'github') {
     const { githubProjectCommand } = await import('./github-project.mjs');
     return githubProjectCommand(args);
   }
   const signatures = { 'new-project': 2, 'link-checkout': 3, 'unlink-checkout': 2, history: 1,
-    'new-task': 2, 'link-task': 4, task: 1, discover: 1, list: 0, add: 1, show: 1, remove: 1, 'set-path': 2, 'remove-path': 2 };
+    devices: 1, 'register-device': 4, 'rename-device': 3, 'retire-device': 2,
+    'reregister-device': 2, 'pair-device': 2, 'record-memory': 2, memory: 2, evidence: 3, 'new-task': 2, 'link-task': 4, task: 1, discover: 1, list: 0, add: 1, show: 1, remove: 1, 'set-path': 2, 'remove-path': 2 };
   let parsed;
   try {
     parsed = parseArgs({ args, allowPositionals: true, options: {
@@ -46,6 +60,15 @@ export async function projectCommand([command, ...args]) {
       'link-checkout': () => registry.bindCheckout(first, second, third),
       'unlink-checkout': () => registry.unlinkCheckout(first, second),
       history: () => registry.taskPreview(first),
+      devices: () => registry.realmDevices(first),
+      'register-device': () => registry.realmDevices(first,'register',[second,third,fourth]),
+      'rename-device': () => registry.realmDevices(first,'rename',[second,third]),
+      'pair-device': () => registry.realmDevices(first,'pair',[second]),
+      'retire-device': () => registry.realmDevices(first,'retire',[second]),
+      'reregister-device': () => registry.realmDevices(first,'reregister',[second]),
+      'record-memory': async () => registry.projectTasks(first, 'record', [second, await handoffInput()]),
+      memory: () => registry.projectTasks(first, 'summary', [second]),
+      evidence: () => registry.projectTasks(first, 'evidence', [second,third]),
       'new-task': () => registry.projectTasks(first, 'create', [second]),
       'link-task': () => registry.projectTasks(first, 'link', [second, third, fourth]),
       list: async () => ({ projects: await registry.list() }),

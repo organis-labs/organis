@@ -6,6 +6,8 @@ import { promisify } from 'node:util';
 import { RuntimeError } from './contracts.mjs';
 import { defaultStateDir } from './execution.mjs';
 
+import { taskMemory, compareMemory } from './task-memory.mjs';
+import { fleet } from './fleet.mjs';
 import { taskGraph } from './task-graph.mjs';
 
 const schemaVersion = 1;
@@ -253,6 +255,26 @@ export class ProjectRegistry {
     return {unlinked:checkoutId};
   }
 
+  async realmDevices(id, action = 'snapshot', args = []) {
+    const binding = this.#link(id);
+    if (!binding) throw invalid('Link this registration to a project first.');
+    await this.codexTarget(id);
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      if (this.#link(id)?.checkoutId !== binding.checkoutId) throw invalid('Checkout link changed.');
+      const control = fleet(this.#db,{realmId:binding.realmId,controllerId:binding.hostId});
+      if (action === 'register') control.register({deviceId:args[0],role:args[1],label:args[2]});
+      else if (['rename','retire','reregister','pair'].includes(action)) control[action](...args);
+      else if (action !== 'snapshot') throw invalid('Unknown device operation.');
+      const snapshot = control.snapshot();
+      this.#db.exec('COMMIT');
+      return snapshot;
+    } catch (error) {
+      this.#db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   async projectTasks(id, operation = 'list', args = []) {
     const before = this.#link(id);
     if (!before) throw invalid('Link this registration to a project first.');
@@ -265,6 +287,9 @@ export class ProjectRegistry {
       if (operation === 'create') result = graph.createTask(...args);
       else if (operation === 'link') result = graph.link(...args);
       else if (operation === 'list') result = {binding:before,...graph.list()};
+      else if (operation === 'record') result = taskMemory(this.#db,before).append(...args);
+      else if (operation === 'summary') result = taskMemory(this.#db,before).summary(...args);
+      else if (operation === 'evidence') result = taskMemory(this.#db,before).get(...args);
       else throw invalid('Unknown task operation.');
       this.#db.exec('COMMIT');
       return result;
@@ -311,7 +336,12 @@ export class ProjectRegistry {
         binding?.checkoutId !== history?.binding.checkoutId || binding?.checkoutId !== this.#link(id)?.checkoutId) {
       throw invalid('Checkout changed during preview.');
     }
-    if (history) history.runs = this.#recentRuns(binding);
+    if (history) {
+      history.runs = this.#recentRuns(binding);
+      history.memory = taskMemory(this.#db,binding).projectSummary().map(summary => ({
+        ...summary, comparison:compareMemory(summary.latest,preview.checkout)
+      }));
+    }
     return {...preview,history};
   }
 

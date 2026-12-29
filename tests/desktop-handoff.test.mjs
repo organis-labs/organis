@@ -6,7 +6,7 @@ import vm from 'node:vm';
 
 const script = readFileSync(new URL('../apps/desktop/projects.js', import.meta.url), 'utf8');
 
-async function renderer(task) {
+async function renderer(task, devices) {
   const nodes = new Map();
   function get(id) {
     if (!nodes.has(id)) nodes.set(id, {
@@ -22,7 +22,7 @@ async function renderer(task) {
     document: { querySelector: get, querySelectorAll: () => [], createElement: () => ({}) },
     Option: function Option() {},
     window: { organisProjects: {
-      task, list: async () => [],
+      task, devices, list: async () => [],
       preview: async id => ({ requested: {}, paths: id === 'rules' ? [{}] : [],
         project: { status: id === 'offline' ? 'missing' : 'available' } })
     } }
@@ -33,6 +33,7 @@ async function renderer(task) {
       get('#saved-project').value = id;
       await get('#saved-project').change();
     },
+    deviceButton: get('#view-devices'), devices: get('#device-details'),
     button: get('#view-task'), details: get('#task-details'), status: get('#task-status')
   };
 }
@@ -98,4 +99,27 @@ test('linked project history is displayed as text and cleared on checkout change
   for (const value of ['project-id','checkout-id','<b>Title</b>','one → two']) assert.ok(values.includes(value));
   await ui.select('offline');
   assert.equal(ui.details.children.length,0);
+});
+
+test('device snapshot is explicit, non-executable and discarded on selection change',async () => {
+  const pending = Promise.withResolvers();
+  let calls=0;
+  const ui=await renderer(null,async () => {
+    if (++calls === 2) return pending.promise;
+    return {realmId:'r',controllerId:'controller',devices:[{
+      deviceId:'d',generation:1,status:'ready',label:'<img>',role:'execution-only',lastSeen:null,
+      tools:[],models:[],permissions:[],skills:[]}],tasks:[{deviceId:'d',taskId:'task',generation:1,state:'pending_approval'}]};
+  });
+  await ui.select('example');
+  assert.equal(calls,0);
+  await ui.deviceButton.click();
+  const values=ui.devices.children.map(item=>item.textContent);
+  assert.ok(values.includes('<img>') && values.includes('pending_approval'));
+  await ui.deviceButton.click();
+  const read=ui.deviceButton.click();
+  await ui.select('offline');
+  pending.resolve({realmId:'wrong',controllerId:'stale',devices:[],tasks:[]});
+  await read;
+  assert.equal(ui.devices.children.length,0);
+  assert.equal(ui.devices.hidden,true);
 });

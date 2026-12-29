@@ -18,6 +18,7 @@ exports.registerProjectHandlers = ({ app, trustedSender, getWindow, stateDir, sm
   const actions = {
     list: registry => registry.list(),
     preview: (registry, id) => registry.preview(id),
+    devices: (registry, id) => registry.realmDevices(id),
     task: (registry, id) => registry.taskPreview(id),
     pick: async (registry, { kind, projectId }) => {
       pending = undefined;

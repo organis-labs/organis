@@ -99,6 +99,15 @@ Usage:
   organis project link-checkout <registration-id> <realm-uuid> <project-uuid>
   organis project unlink-checkout <registration-id> <checkout-uuid>
   organis project history <registration-id>
+  organis project devices <registration-id>  Show local realm metadata only.
+  organis project register-device <registration-id> <device-id> <agent|execution-only> <label>
+  organis project rename-device <registration-id> <device-id> <label>
+  organis project pair-device <registration-id> <device-id>  Local status only. No credentials issued.
+  organis project retire-device <registration-id> <device-id>
+  organis project reregister-device <registration-id> <device-id>
+  organis project record-memory <registration-id> <task-id>  Read a reviewed JSON event from stdin.
+  organis project memory <registration-id> <task-id>
+  organis project evidence <registration-id> <task-id> <event-id>
   organis project new-task <registration-id> <title>
   organis project link-task <registration-id> <from> <to> <parent|predecessor|derived>
   organis project show <project-id>
@@ -181,7 +190,7 @@ Installing requires the standalone CLI bundle and a writable install location.`
 };
 
 const groupedCommands = {
-  project: new Set(['github', 'discover', 'worktrees', 'guidance', 'task', 'list', 'add', 'show', 'remove', 'set-path', 'remove-path']),
+  project: new Set(['github', 'discover', 'worktrees', 'guidance', 'task', 'list', 'add', 'new-project', 'link-checkout', 'unlink-checkout', 'history', 'devices', 'register-device', 'rename-device', 'pair-device', 'retire-device', 'reregister-device', 'record-memory', 'memory', 'evidence', 'new-task', 'link-task', 'show', 'remove', 'set-path', 'remove-path']),
   run: new Set(['codex', 'fixture', 'list', 'show', 'events', 'deny', 'cancel', 'reconcile'])
 };
 

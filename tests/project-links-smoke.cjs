@@ -185,6 +185,24 @@ app.whenReady().then(async()=>{
       catch { denied=true; }
       if (!denied) throw new Error('Accepted a hidden result or invalid exclusion list');
     }
+    const page=el('recall-page');
+    if (page.options.length!==16 || page.value!=='1') throw new Error('Invalid summary ranges');
+    page.value='2';
+    page.dispatchEvent(new Event('change'));
+    if (hits.textContent) throw new Error('Stale results on range change');
+    search.requestSubmit();
+    await until(()=>!search.querySelector('button[type=submit]').disabled);
+    if (hits.textContent || brief.hidden) throw new Error('Unexpected second page');
+    for (const n of [2,0,17,'2',null]) {
+      let denied=false;
+      try { await window.organisProjects.recall(...args,evidence,[],n); }
+      catch { denied=true; }
+      if (!denied) throw new Error('Opened evidence from another or invalid page');
+    }
+    query.dispatchEvent(new Event('input'));
+    if (page.value!=='1') throw new Error('Range retained after editing keywords');
+    search.requestSubmit();
+    await until(()=>hits.childElementCount>0);
     const [read,hide]=hits.querySelectorAll('button');
     read.click();
     await until(()=>read.getAttribute('aria-expanded')==='true');
@@ -521,6 +539,31 @@ app.whenReady().then(async()=>{
       throw new Error('Missing incomplete index warning or unexpected file contents');
   })()`);
   console.log('Incomplete Git index and visible changes shown separately');
+  // Keep the target outside page one even with a linked reference task.
+  let reference;
+  const target=randomUUID();
+  for (let n=0;n<=256;n++) {
+    const {taskId}=await registry.projectTasks(id,'create',['Page fixture '+n]);
+    reference=taskId;
+    await registry.projectTasks(id,'record',[taskId,{
+      eventId:n?randomUUID():target,status:'completed',goal:n?'Background':'Oldkeyword',
+      decision:'Inspect fixture',rationale:'Local test',files:['demo.ts'],
+      verification:{command:'PRIVATE_COMMAND',result:'pass'},unresolved:[],next:[],
+      commit:'a'.repeat(40),changes:'clean'
+    }]);
+  }
+  await win.webContents.executeJavaScript(`(async()=>{
+    const api=window.organisProjects;
+    const args=['${id}','${reference}','oldkeyword',await api.recallStamp('${id}')];
+    const target=row=>row.eventId==='${target}';
+    if ((await api.recall(...args)).some(target)) throw new Error('Older event appeared on page one');
+    const hit=(await api.recall(...args,undefined,[],2)).find(target);
+    if (!hit) throw new Error('Missing older event on page two');
+    const saved=await api.recall(...args,{eventId:hit.eventId,taskId:hit.taskId},[],2);
+    if (saved.goal!=='Oldkeyword' || JSON.stringify(saved).includes('PRIVATE_COMMAND'))
+      throw new Error('Unexpected page two evidence');
+  })()`);
+  console.log('Older summary and scoped evidence verified on page two');
   win.destroy();
   app.quit();
 }).catch(error=>{console.error(error);app.exit(1);});

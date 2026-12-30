@@ -269,7 +269,11 @@ function mountRecall(container,id,entries,stamp,current) {
   submit.className='secondary';
   status.setAttribute('role','status');
   results.id='handoff-matches';
-  form.append(task,input,submit,restore);
+  const page=document.createElement('select');
+  page.id='recall-page';
+  page.setAttribute('aria-label','Summary candidate page');
+  for (let n=1;n<=16;n++) page.add(new Option('Summaries '+((n-1)*256+1)+'–'+(n*256),String(n)));
+  form.append(task,input,page,submit,restore);
   container.append(form,status,results);
   mountLineage(container,id,task,stamp,current);
   mountResume(container,id,task,stamp,current);
@@ -280,15 +284,20 @@ function mountRecall(container,id,entries,stamp,current) {
     status.textContent='';
     submit.disabled=false;
   };
-  const restoreResults=()=>{
+  const restart=()=>{
+    page.value='1';
     reset();
+  };
+  const restoreResults=()=>{
+    restart();
     dismissed.clear();
     restore.hidden=true;
     restore.textContent='';
   };
   restore.addEventListener('click',restoreResults);
   task.addEventListener('change',restoreResults);
-  input.addEventListener('input',reset);
+  input.addEventListener('input',restart);
+  page.addEventListener('change',reset);
   form.addEventListener('submit',async event=>{
     event.preventDefault();
     reset();
@@ -297,8 +306,8 @@ function mountRecall(container,id,entries,stamp,current) {
     submit.disabled=true;
     status.textContent='Searching local summaries…';
     try {
-      const reference=task.value,query=input.value;
-      const rows=await projectApi.recall(id,reference,query,stamp,undefined,[...dismissed]);
+      const reference=task.value,query=input.value,candidatePage=Number(page.value);
+      const rows=await projectApi.recall(id,reference,query,stamp,undefined,[...dismissed],candidatePage);
       if (!current() || request!==token) return;
       if (await projectApi.recallStamp(id)!==stamp) {
         if (current()) clearBrief();
@@ -306,7 +315,7 @@ function mountRecall(container,id,entries,stamp,current) {
       }
       if (!current() || request!==token) return;
       status.textContent=rows.length ? 'Latest summaries · keyword matches and linked tasks' :
-        dismissed.size ? 'No visible matches. Restore hidden results to include them in your next search.' : 'No matching summaries.';
+        dismissed.size ? 'No visible matches. Restore hidden results to include them in your next search.' : 'No matches on this page. You can search a different range.';
       for (const {text,eventId,taskId,reason} of rows) {
         const item=document.createElement('li'), hide=document.createElement('button');
         item.textContent=[text,reason.linked?'Linked task':'',
@@ -325,7 +334,7 @@ function mountRecall(container,id,entries,stamp,current) {
             return;
           }
           dismissed.add(eventId);
-          item.remove();
+          restart();
           restore.textContent='Restore hidden results ('+dismissed.size+')';
           restore.hidden=false;
           status.textContent='Hidden for this reference task until you close the history or switch tasks.';
@@ -348,7 +357,7 @@ function mountRecall(container,id,entries,stamp,current) {
           }
           open.disabled=true;
           try {
-            const saved=await projectApi.recall(id,reference,query,stamp,{taskId,eventId},[...dismissed]);
+            const saved=await projectApi.recall(id,reference,query,stamp,{taskId,eventId},[...dismissed],candidatePage);
             if (!active()) return;
             const version=await projectApi.recallStamp(id);
             if (!active()) return;

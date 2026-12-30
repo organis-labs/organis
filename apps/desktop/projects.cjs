@@ -58,7 +58,7 @@ exports.registerProjectHandlers = ({ app, trustedSender, getWindow, stateDir, sm
     recallStamp: (registry,id) => registry.projectTasks(id,'recallStamp'),
     folderStamp: (registry,{id,folder}) => registry.folderStamp(id,folder),
     brief: (registry,{id,folder}) => registry.reviewFolder(id,folder),
-    recall: async (registry,{id,taskId,query,stamp,open,dismissed=[]}) => {
+    recall: async (registry,{id,taskId,query,stamp,open,dismissed=[],candidatePage=1}) => {
       if (!Array.isArray(dismissed) || dismissed.length>256 ||
           !Array.from(dismissed).every(key=>typeof key==='string' &&
             /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(key)))
@@ -66,8 +66,10 @@ exports.registerProjectHandlers = ({ app, trustedSender, getWindow, stateDir, sm
       if (typeof query!=='string' || !query.trim() || query.length>256 || !query.isWellFormed() ||
           typeof taskId!=='string' || !stamp || stamp!==await registry.projectTasks(id,'recallStamp'))
         throw new Error('Refresh folder history.');
-      const {recallPreview}=await import(pathToFileURL(path.join(path.dirname(location),'recall.mjs')).href);
-      const {binding,candidates,relatedTasks}=await registry.projectTasks(id,'recall',[taskId,[],query,dismissed]);
+      const {recallPreview,validRecallPage}=await import(pathToFileURL(path.join(path.dirname(location),'recall.mjs')).href);
+      if (!validRecallPage(true,candidatePage)) throw new Error('Invalid candidate page.');
+      const {binding,candidates,relatedTasks}=await registry.projectTasks(id,'recall',
+        [taskId,[],query,dismissed,false,candidatePage]);
       const controller=new AbortController();
       let rows=[];
       const preview=recallPreview({...binding,signal:controller.signal,readers:{summary:()=>candidates},

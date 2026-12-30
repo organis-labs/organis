@@ -107,8 +107,9 @@ contextBridge.exposeInMainWorld('organisProjects', Object.freeze({
    * @param {string} query
    * @param {string} stamp
    * @param {{taskId:string,eventId:string}} [open]
-   * @param {string[]} [dismissed] */
-  recall: (id,taskId,query,stamp,open,dismissed) => ipcRenderer.invoke('projects:recall',{id,taskId,query,stamp,open,dismissed}),
+   * @param {string[]} [dismissed]
+   * @param {number} [candidatePage] */
+  recall: (id,taskId,query,stamp,open,dismissed,candidatePage) => ipcRenderer.invoke('projects:recall',{id,taskId,query,stamp,open,dismissed,candidatePage}),
   /** @param {string} id */
   alerts: id => ipcRenderer.invoke('projects:alerts', id),
   /** @param {string} id

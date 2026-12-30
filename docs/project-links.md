@@ -112,7 +112,9 @@ and `node_modules/.bin/electron tests/project-links-smoke.cjs` on macOS.
 
 In Desktop, open **View folder history**, choose a reference task from the
 recent folder entries, then enter keywords and select **Search project**.
-This searches the entire linked project's latest local summaries. Related
+Select a summary range to search up to 256 candidates at a time. Changing
+the range clears the preview without running a search. Changing the query or
+hiding a result resets the range to the first page. Related
 tasks can appear without a keyword match. Other results require all query
 words. The compact JSON budget is 8192 bytes. Each result shows the source
 IDs. Choose **Read evidence** on a result
@@ -120,7 +122,7 @@ to read its complete recorded goal, decision, rationale, status, verification
 result and unresolved items. This explicit detail view is outside the search
 budget. It does not include file paths, commands or suggested next steps.
 Before opening, Desktop repeats the scoped search and requires the same
-event and task in the results. No command, provider or remote vault
+event and task on the same page. No command, provider or remote vault
 is invoked. The query stays in the current window and local IPC.
 
 **Hide result** excludes that event from later searches for the same

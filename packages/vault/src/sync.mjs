@@ -367,6 +367,7 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
     });
   }
   async function performRestore(index) {
+    const requireGeneration=vault.guardGeneration();
     access.requireRead();
     requireValid(index?.version===1 && index.space===space && Array.isArray(index.digests));
     const digests=Array.from(index.digests);
@@ -390,6 +391,7 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
     let signer;
     if (signed) {
       signer=await verifyRecoveryIndex(recoveryTrust.publicKey,space,digests,signature);
+      requireGeneration();
       access.requireRead();
     } else requireValid(signature===undefined);
     // Enroll trusted keys before the first exchange. A disagreement must
@@ -425,6 +427,7 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
     };
     const current=()=>{
       if (signed) requireValid((confirmed ? confirmed(space) : recoveryTrust.current(space))===signature);
+      requireGeneration();
     };
     await refresh();
     access.requireRead();

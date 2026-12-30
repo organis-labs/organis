@@ -66,9 +66,10 @@ export function localSearch({db, projects, authenticate, acquire, render, operat
     const access = collectionAccess(db,vault,policy);
     access.requireRead();
     const version=visibility(db,space);
+    const stopRotation=vault.onRotation?.(lock);
     const unsubscribe=access.subscribe?.(lock);
     const stop=watchVisibility(db,space,lock);
-    active = {project,vault,privateKey,access,version,unsubscribe(){ unsubscribe?.(); stop(); }};
+    active = {project,vault,privateKey,access,version,unsubscribe(){ stopRotation?.(); unsubscribe?.(); stop(); }};
     arm();
     show({...hidden,locked:false});
   }

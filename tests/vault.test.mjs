@@ -113,3 +113,12 @@ test('input limits and policy validation', async () => {
   const archive = await vault.seal(max, bytes, writer.privateKey);
   assert.deepEqual(await vault.open(max, archive, a.privateKey), bytes);
 });
+
+test('live reads stop at rotation start even when the replacement policy fails validation',async ()=>{
+  const vault=await createVault(first);
+  const pending=vault.open(ref,saved,a.privateKey);
+  const invalid=assert.rejects(vault.rotate({...first,epoch:3}));
+  const during=vault.open(ref,saved,a.privateKey);
+  await Promise.all([invalid,assert.rejects(pending),assert.rejects(during)]);
+  assert.deepEqual(await vault.open(ref,saved,a.privateKey),data);
+});

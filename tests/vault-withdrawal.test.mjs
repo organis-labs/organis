@@ -36,14 +36,14 @@ async function fixture(t) {
     }
     return new Response(feed.find(x=>path.endsWith(digest(x))));
   };
-  function open(name,authorizeDeletion=()=>true,transport=request,recoveryTrust) {
+  function open(name,authorizeDeletion=()=>true,transport=request,recoveryTrust,receiver=vault) {
     const db=new DatabaseSync(join(root,name));
     databases.push(db);
     db.exec('PRAGMA journal_mode=WAL');
     const rights=['read','send'];
     const policy=collectionPolicy({...ids,deviceId:name,grants:{record:rights,attachment:rights,tombstone:rights}});
-    const opts={db,...connection,policy,authorizeDeletion,request:transport,recoveryTrust};
-    function view(reader=vault) {
+    const opts={db,...connection,vault:receiver,policy,authorizeDeletion,request:transport,recoveryTrust};
+    function view(reader=receiver) {
       let current;
       const api=localSearch({db,projects:[{...ids,space:ids.syncSpace}],authenticate:async()=>true,
         acquire:async()=>({...opts,vault:reader}),render:state=>{current=state;}});
@@ -537,4 +537,24 @@ test('withdrawal after a lost receipt removes only the matching local queue cloc
   await store.withdraw(id,credentials);
   assert.equal(queued().length,1);
   assert.ok(!queued().includes(id));
+});
+
+test('rotation during final confirmation keeps verified pages locked until a fresh restore',async t=>{
+  const {initial,archive,open,connectPair,service,second}=await twoAuthorities(t);
+  const policy={...ids,epoch:1,writer:writer.publicKey,devices:[device.publicKey],recovery:recovery.publicKey};
+  const receiver=await createVault(policy);
+  let n=0;
+  const trust=await connectPair(service.respond,async msg=>{
+    if (++n===3) await receiver.rotate({...policy,epoch:2});
+    return second.respond(msg);
+  });
+  const partial=open('rotating',()=>true,archive(initial),trust,receiver);
+  await assert.rejects(partial.store.restore(initial),/policy changed/);
+  assert.equal(partial.store.cursor(),3);
+  await assert.rejects(partial.view().open(),/incomplete/);
+  partial.db.close();
+  const retry=open('rotating',()=>true,archive(initial),await connectPair(),
+    await createVault({...policy,epoch:2},{authorizeHistory:()=>({policy,privateKey:device.privateKey})}));
+  assert.equal((await retry.store.restore(initial)).positions,3);
+  await retry.view().open();
 });

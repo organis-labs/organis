@@ -15,7 +15,10 @@ at the workspace root after npm ci.
 - jose generates a new content key for each general JWE. The encrypted payload
   binds the reference, realm, project, writer and complete recipient set.
   The writer signs the serialized JWE. Size and recipient count remain visible.
-- Call await vault.rotate(nextPolicy) with the next consecutive epoch. Writes in flight or started during rotation fail, even if validation fails.
+- Call await vault.rotate(nextPolicy) with the next consecutive epoch. Live reads and writes in flight or started during rotation fail, even if validation fails.
+  Search views lock immediately. If rotation interrupts a restore after pages
+  were saved, retry with the current policy and authorized history access.
+  Saved pages remain hidden until the entire index passes verification again.
   Failed rotation leaves the previous policy active. A removed device may retain all previous data.
   Preserve each authenticated historical public policy independently alongside
   the backups. Use open(historicalPolicy, ref, envelope, recoveryPrivateKey)

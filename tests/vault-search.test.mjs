@@ -173,3 +173,23 @@ test('an older upload cannot replace the latest failed attempt',async t=>{
   await assert.rejects(store.restore({}));
   assert.equal(operations.snapshot().recovery.status,'failed');
 });
+
+test('rotation immediately blanks search and cancels an outstanding export approval',async t=>{
+  const policy={...project,syncSpace:project.space,devices:[device.publicKey],epoch:1,
+    recovery:backup.publicKey,writer:writer.publicKey};
+  const live=await createVault(policy);
+  const approval=Promise.withResolvers();
+  const {api,view}=fixture(t,{acquire:async()=>({vault:live,privateKey:device.privateKey}),
+    authenticate:action=>action==='export'?approval.promise:true});
+  await api.unlock(project.space);
+  await api.search('synthetic');
+  assert.equal(view().results.length,1);
+  const pending=api.exportAll();
+  const rotating=live.rotate({...policy,epoch:2});
+  blank(view);
+  approval.resolve(true);
+  await Promise.all([rotating,assert.rejects(pending)]);
+  await assert.rejects(api.search('synthetic'));
+  await api.unlock(project.space);
+  await assert.rejects(api.search('synthetic'),/Unavailable epoch 1/);
+});

@@ -46,9 +46,9 @@ async function runChild() {
   const grandchild = spawn(process.execPath, [fileURLToPath(import.meta.url), '--role', 'grandchild'], {
     shell: false, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: process.env
   });
-  let grandchildExited = false;
+  let grandchildExited = false, observedExit = false;
   const grandchildGone = new Promise(resolve => {
-    grandchild.once('exit', () => { grandchildExited = true; resolve(); });
+    grandchild.once('exit', () => { observedExit = true; grandchildExited = true; resolve(); });
     grandchild.once('error', () => { grandchildExited = true; resolve(); });
   });
   const stopGrandchild = async () => {
@@ -62,6 +62,9 @@ async function runChild() {
     if (ending) return;
     ending = true;
     await stopGrandchild();
+    if (observedExit && argOf('report', '') === 'exit') {
+      await send({type:'descendant_closed',pid:process.pid,grandchildPid:grandchild.pid});
+    }
     process.exit(130);
   };
   process.on('disconnect', cancelled);

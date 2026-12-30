@@ -5,7 +5,7 @@ import {spillCache} from '../packages/runtime/src/spill-cache.mjs';
 
 const bytes=Buffer.from('example tool output');
 const policy={idleMs:10,replicas:['a','b']};
-function setup(timeoutMs=1000) {
+function setup(timeoutMs=1000,clock={}) {
   const control={time:10,allowed:()=>true};
   const blobs=new Map();
   const targets=['a','b'].map(id=>({
@@ -16,11 +16,14 @@ function setup(timeoutMs=1000) {
       blobs.set(id+ref.token,data);
       await control.afterPut?.(ref,id);
     },
-    get:ref=>blobs.get(id+ref.token)
+    get:async ref=>{
+      await control.beforeGet?.(ref,id);
+      return blobs.get(id+ref.token);
+    }
   }));
   const cache=spillCache({realm:'fixture',project:'test',key:generateKeySync('aes',{length:256}),
-    authorize:scope=>control.allowed(scope),now:()=>control.time,targets,timeoutMs});
-  const token=cache.local('tool',bytes,200);
+    authorize:scope=>control.allowed(scope),now:()=>control.time,targets,timeoutMs,...clock});
+  const token=cache.local('tool',bytes,clock.expires ?? 200);
   control.time=20;
   return {cache,control,blobs,token};
 }
@@ -74,4 +77,82 @@ test('timeout, cancellation and concurrent access preserve the only local copy',
     blobs.clear();
     assert.deepEqual(await cache.read(token),bytes);
   }
+});
+
+test('all replica writes and verification reads share one transfer deadline',async()=>{
+  let elapsed=0;
+  const {cache,control,blobs,token}=setup(100,{elapsed:()=>elapsed});
+  const calls=[];
+  control.afterPut=(_,id)=>{calls.push('put-'+id);elapsed+=40;};
+  control.beforeGet=(_,id)=>{calls.push('get-'+id);elapsed+=30;};
+  await assert.rejects(cache.spill(policy));
+  assert.deepEqual(calls,['put-a','get-a','put-b']);
+  blobs.clear();
+  assert.deepEqual(await cache.read(token),bytes);
+});
+
+test('a stalled first read leaves time for a verified second replica',async()=>{
+  const {cache,control,token}=setup(400,{expires:10000});
+  await cache.spill(policy);
+  let first;
+  control.beforeGet=(ref,id)=>{
+    if (id==='a') {
+      first=ref.signal;
+      return new Promise(()=>{});
+    }
+    assert.ok(first.aborted);
+  };
+  assert.deepEqual(await cache.read(token),bytes);
+  assert.equal(first.aborted,true);
+});
+
+test('a remote read cannot deliver plaintext after elapsed TTL with a frozen wall clock',async()=>{
+  let elapsed=0;
+  const {cache,control,token}=setup(1000,{elapsed:()=>elapsed});
+  await cache.spill(policy);
+  const reads=[];
+  control.beforeGet=(_,id)=>{reads.push(id);elapsed=190;};
+  await assert.rejects(cache.read(token));
+  assert.deepEqual(reads,['a']);
+  await assert.rejects(cache.read(token));
+  assert.deepEqual(reads,['a']);
+});
+
+test('a wall clock rollback blocks a second transfer and cannot revive expired bytes',async()=>{
+  const {cache,control,token}=setup();
+  await cache.spill(policy);
+  control.time=19;
+  await assert.rejects(cache.read(token));
+  control.time=200;
+  await assert.rejects(cache.read(token));
+  control.time=20;
+  await assert.rejects(cache.read(token));
+});
+
+test('cancellation during authorization cannot release local bytes or initiate the next read',async()=>{
+  const {cache,control,token}=setup();
+  const local=new AbortController();
+  control.allowed=()=>{local.abort();return true;};
+  await assert.rejects(cache.read(token,local.signal),{name:'AbortError'});
+  control.allowed=()=>true;
+  assert.equal(await cache.spill(policy),token);
+  const remote=new AbortController(), calls=[];
+  control.beforeGet=(_,id)=>{calls.push(id);remote.abort();};
+  await assert.rejects(cache.read(token,remote.signal),{name:'AbortError'});
+  assert.deepEqual(calls,['a']);
+});
+
+test('the final permission check counts toward the transfer deadline',async()=>{
+  let elapsed=0;
+  const {cache,control,blobs,token}=setup(100,{elapsed:()=>elapsed});
+  let verified=false;
+  control.beforeGet=(_,id)=>{if(id==='b') verified=true;};
+  control.allowed=scope=>{
+    if(verified && scope.action==='put') elapsed=100;
+    return true;
+  };
+  await assert.rejects(cache.spill(policy));
+  assert.ok(verified);
+  blobs.clear();
+  assert.deepEqual(await cache.read(token),bytes);
 });

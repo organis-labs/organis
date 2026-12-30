@@ -44,6 +44,8 @@ export function observeLocalWorker(policy, load, ci, {now=Date.now, readMemory=m
     id, paused,
     // Never refresh an old CI report by taking another local measurement.
     at:Math.min(sampledAt, load.at, ci.at),
+    ciUsed:vector(ci.ram,ci.cpu,ci.gpu,ci.slots),
+    sampleTimes:Object.freeze({memory:sampledAt,load:load.at,ci:ci.at}),
     total:vector(ram, total.cpu, total.gpu, total.slots),
     used:vector(ram - free + count(ci.ram), occupied('cpu'), occupied('gpu'), occupied('slots')),
     safety:vector(safety.ram, safety.cpu, safety.gpu, safety.slots),
@@ -77,4 +79,24 @@ export function observeRunnerLoad({id,scope,runners},inventory) {
     }
   }
   return Object.freeze(result);
+}
+
+// Parse only the two rows from a supervised fixture. PIDs, command lines
+// and raw operating-system output never enter the reservation ledger.
+export function fixtureMemoryRows(text,owner,parent,child,platform) {
+  const invalid=()=>{throw new Error('Incomplete fixture memory observation');};
+  if (!['win32','darwin','linux'].includes(platform) || typeof text!=='string' ||
+      text.length>512 || ![owner,parent,child].every(n=>Number.isSafeInteger(n) && n>0) ||
+      new Set([owner,parent,child]).size!==3) invalid();
+  const rows=new Map();
+  for (const line of text.trim().split(/\r?\n/)) {
+    const match=/^[ \t]*([1-9]\d*)[ \t]+([1-9]\d*)[ \t]+([1-9]\d*)[ \t]*$/.exec(line);
+    if (!match) invalid();
+    const [pid,ppid,size]=match.slice(1).map(Number);
+    if (!Number.isSafeInteger(size) || rows.has(pid) ||
+        !(pid===parent && ppid===owner || pid===child && ppid===parent)) invalid();
+    rows.set(pid,Math.ceil(size/(platform==='win32'?MiB:1024)));
+  }
+  if (rows.size!==2) invalid();
+  return Object.freeze({parentMiB:rows.get(parent),childrenMiB:rows.get(child)});
 }

@@ -138,3 +138,136 @@ test('critical checkpoint bypasses a stalled cache transfer and respects disk fl
   pending.resolve(null);
   assert.equal(await warning.transfer,null);
 });
+
+test('a clock rollback while restoring cannot consume the encrypted backup',async t=>{
+  const {store,current}=setup(t);
+  current.exit='a';
+  const ticket=store.save(task,payload);
+  await assert.rejects(store.restore(ticket,'second',{transfer:bytes=>{
+    current.time--;
+    return bytes;
+  }}));
+  current.time++;
+  assert.deepEqual(await store.restore(ticket,'second'),payload);
+});
+
+test('reopening before save time or after observed expiry never sends the backup',async t=>{
+  for (const expired of [false,true]) {
+    const {store,current,open,db}=setup(t);
+    current.exit='a';
+    const ticket=store.save(task,payload);
+    if (expired) {
+      current.time=task.expires;
+      await assert.rejects(store.restore(ticket,'second'));
+    }
+    db.close();
+    current.time=expired ? task.expires-1 : 9;
+    const reopened=open().store;
+    let sent=0;
+    await assert.rejects(reopened.restore(ticket,'second',{transfer:bytes=>{sent++;return bytes;}}));
+    assert.equal(sent,0);
+    if (!expired) {
+      current.time=10;
+      assert.deepEqual(await reopened.restore(ticket,'second'),payload);
+    }
+  }
+});
+
+test('expiry at final restore rolls back consumption but persists the deadline',async t=>{
+  const {store,current,open,db}=setup(t);
+  const ticket=store.save(task,payload);
+  current.exit='a';
+  const late=open({authorize:({action})=>{
+    if (action==='restore') current.time=task.expires;
+    return true;
+  }});
+  await assert.rejects(late.store.restore(ticket,'second'));
+  assert.equal(late.db.isTransaction,false);
+  const row=db.prepare('SELECT state,observed FROM local_checkpoint JOIN checkpoint_clock USING(ticket) WHERE ticket=?').get(ticket);
+  assert.equal(row.state,'saved');
+  assert.equal(row.observed,task.expires);
+  current.time=task.expires-1;
+  await assert.rejects(store.restore(ticket,'second'));
+});
+
+test('frozen wall time cannot renew a checkpoint after restart or timer loss',async t=>{
+  for (const fault of ['elapsed','rollback','missing']) {
+    const {open,current}=setup(t);
+    let tick=100;
+    const elapsed=()=>tick;
+    const first=open({elapsed});
+    const ticket=first.store.save(task,payload);
+    if (fault==='missing') first.db.prepare('DELETE FROM checkpoint_clock WHERE ticket=?').run(ticket);
+    first.db.close();
+    current.exit='a';
+    tick=fault==='rollback'?99: fault==='elapsed'?5090:101;
+    let sent=0;
+    const probe=()=>open({elapsed}).store.restore(ticket,'second',{transfer:bytes=>{sent++;return bytes;}});
+    await assert.rejects(probe());
+    tick=102;
+    await assert.rejects(probe());
+    assert.equal(sent,0);
+  }
+});
+
+test('a wall jump followed by a stall cannot extend the shortened checkpoint window',async t=>{
+  const {open,current}=setup(t);
+  let tick=100;
+  const {store}=open({elapsed:()=>tick});
+  const ticket=store.save(task,payload);
+  current.exit='a';
+  current.time=4900;
+  await assert.rejects(store.restore(ticket,'second',{transfer:bytes=>{tick+=100;return bytes;}}));
+  assert.equal(open().db.prepare('SELECT state FROM local_checkpoint').get().state,'saved');
+});
+
+test('upgrading a wall-only ledger preserves the backup without minting a new deadline',async t=>{
+  const {store,db,open,current}=setup(t);
+  const ticket=store.save(task,payload);
+  const backup=()=>db.prepare('SELECT body,state FROM local_checkpoint WHERE ticket=?').get(ticket);
+  const before=backup();
+  db.exec('ALTER TABLE checkpoint_clock DROP COLUMN tick; ALTER TABLE checkpoint_clock DROP COLUMN remaining');
+  current.exit='a';
+  let sends=0;
+  await assert.rejects(open().store.restore(ticket,'second',{transfer:bytes=>{sends++;return bytes;}}));
+  assert.equal(sends,0);
+  assert.deepEqual(backup(),before);
+  const next=open().store;
+  const fresh=next.save({...task,task:'two',attempt:'b'},payload);
+  current.exit='b';
+  assert.deepEqual(await next.restore(fresh,'second'),payload);
+});
+
+test('a failed transfer records expiry before clock rollback and reopening',async t=>{
+  for (const failure of ['disconnect','corrupt','abort']) {
+    const {store,current,open,db}=setup(t);
+    current.exit='a';
+    const ticket=store.save(task,payload);
+    const controller=new AbortController();
+    await assert.rejects(store.restore(ticket,'second',{signal:controller.signal,transfer:bytes=>{
+      current.time=task.expires;
+      if (failure==='disconnect') throw new Error('offline');
+      if (failure==='abort') controller.abort();
+      return bytes.subarray(0,4);
+    }}));
+    assert.equal(db.prepare('SELECT state FROM local_checkpoint WHERE ticket=?').get(ticket).state,'saved');
+    db.close();
+    current.time=task.expires-1;
+    let sent=0;
+    await assert.rejects(open().store.restore(ticket,'second',{transfer:bytes=>{sent++;return bytes;}}));
+    assert.equal(sent,0,failure);
+  }
+});
+
+test('synchronous cancellation followed by a transport throw leaves no orphan rejection',async t=>{
+  const {store,current}=setup(t);
+  current.exit='a';
+  const ticket=store.save(task,payload);
+  const controller=new AbortController();
+  await assert.rejects(store.restore(ticket,'second',{signal:controller.signal,transfer:()=>{
+    controller.abort();
+    throw new Error('offline');
+  }}),/cancelled|offline/);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(await store.restore(ticket,'second'),payload);
+});

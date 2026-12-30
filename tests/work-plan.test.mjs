@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { taskGraph } from '../packages/runtime/src/task-graph.mjs';
-import { planWork } from '../packages/runtime/src/work-plan.mjs';
+import { planWork, planStopTargets } from '../packages/runtime/src/work-plan.mjs';
 
 const task = taskId => ({ taskId, title: 'Example' });
 const work = (writes = [], extra = {}) => ({
@@ -112,6 +112,11 @@ test('CLI previews a supplied snapshot without registering or executing tasks',a
   assert.equal(result.status,0,result.stderr);
   assert.deepEqual(JSON.parse(result.stdout).ready,['a']);
   assert.ok(!result.stdout.includes('src/common'));
+  input.snapshot={...snapshot,edges:[{from:'a',to:'b',kind:'parent'}]};
+  input.options={...options,stoppedRoots:['a']};
+  const limited=run();
+  assert.equal(limited.status,0,limited.stderr);
+  assert.deepEqual(states(JSON.parse(limited.stdout)),{a:'stopped',b:'stopped',c:'ready',d:'conflict'});
   input.specs.push(input.specs[0]);
   assert.equal(run().status,2);
 });
@@ -157,4 +162,121 @@ test('only explicit GitHub completion releases dependants, even with local succe
   }
   tasks[0].stateReason = 'COMPLETED';
   assert.deepEqual(plan().ready,['b']);
+});
+
+test('completed GitHub intermediates propagate unresolved predecessors without re-running', () => {
+  const tasks = snapshot.tasks.map(({taskId}, i) => ({
+    taskId, state:i < 2 ? 'CLOSED' : 'OPEN', stateReason:i < 2 ? 'COMPLETED' : null,
+    blockedBy:i && i < 3 ? [snapshot.tasks[i-1].taskId] : [], hasExternalBlockers:false
+  }));
+  const specs = new Map([['c',work()], ['d',work()]]);
+  const plan = () => planWork({projectId:'p',tasks}, specs, options);
+  assert.deepEqual(plan().ready.sort(), ['c','d']);
+  tasks[0].stateReason = 'NOT_PLANNED';
+  assert.deepEqual(states(plan()), {a:'cancelled',b:'blocked',c:'blocked',d:'ready'});
+  specs.set('b',work([], {state:'done'}));
+  tasks[0].stateReason = 'COMPLETED';
+  tasks[0].hasExternalBlockers = true;
+  assert.deepEqual(states(plan()), {a:'external',b:'waiting',c:'waiting',d:'ready'});
+  tasks[0].hasExternalBlockers = false;
+  tasks[0].state = 'OPEN';
+  tasks[0].stateReason = 'REOPENED';
+  assert.deepEqual(plan().ready, ['d']);
+  specs.set('a',work([], {state:'done'}));
+  assert.deepEqual(states(plan()), {a:'unassigned',b:'waiting',c:'waiting',d:'ready'});
+  specs.set('a',work());
+  assert.deepEqual(plan().ready.sort(), ['a','d']);
+  specs.set('a',work([], {state:'done'}));
+  tasks[0].state = 'CLOSED';
+  tasks[0].stateReason = 'COMPLETED';
+  assert.deepEqual(plan().ready.sort(), ['c','d']);
+});
+
+test('hierarchy labels never consume slots or grant access across a conflict',()=>{
+  const tasks=['parent','child','peer'].map(taskId=>({taskId,state:'OPEN',stateReason:null,
+    parentTaskId:taskId==='parent'?null:'parent',hasExternalParent:false,
+    blockedBy:[],hasExternalBlockers:false}));
+  const specs=new Map([['parent',work(['docs'])],['child',work(['src'])],['peer',work(['src/main'])]]);
+  const run=()=>planWork({projectId:'example',tasks},specs,options);
+  const result=run();
+  assert.deepEqual(result.ready,['parent','child']);
+  assert.deepEqual(result.tasks[0].childTaskIds,['child','peer']);
+  assert.equal(result.tasks[2].state,'conflict');
+  assert.equal(result.tasks[2].by,'child');
+  tasks[0].blockedBy=['child'];
+  assert.equal(states(run()).parent,'waiting');
+  for(const value of ['peer','missing','parent']) {
+    tasks[0].parentTaskId=value;
+    assert.throws(run);
+  }
+  tasks[0].parentTaskId=null;
+  tasks[1].hasExternalParent=true;
+  assert.throws(run);
+  delete tasks[1].hasExternalParent;
+  assert.throws(run);
+});
+
+test('manual hierarchy and derivation remain distinguishable in the local plan',()=>{
+  const specs=new Map(snapshot.tasks.map(t=>[t.taskId,work()]));
+  const result=planWork({...snapshot,edges:[
+    {from:'a',to:'b',kind:'parent'},{from:'a',to:'b',kind:'parent'},
+    {from:'c',to:'b',kind:'derived'},{from:'b',to:'d',kind:'predecessor'}
+  ]},specs,options);
+  assert.deepEqual(result.ready,['a','b','c']);
+  assert.deepEqual(result.tasks[1].parentTaskIds,['a']);
+  assert.deepEqual(result.tasks[1].derivedFrom,['c']);
+  assert.equal(result.tasks[3].by,'b');
+});
+
+test('an explicit subtree stop follows hierarchy but neither origins nor prerequisites',()=>{
+  const specs=new Map(snapshot.tasks.map(t=>[t.taskId,work()]));
+  const graph={...snapshot,edges:[
+    {from:'a',to:'b',kind:'parent'},{from:'b',to:'c',kind:'parent'},
+    {from:'a',to:'d',kind:'derived'},{from:'d',to:'a',kind:'predecessor'}
+  ]};
+  const plan=()=>planWork(graph,specs,{...options,stoppedRoots:['a','b']});
+  assert.deepEqual(states(plan()),{a:'stopped',b:'stopped',c:'stopped',d:'ready'});
+  specs.set('b',work(['src'],{state:'running'}));
+  specs.set('d',work(['src/file']));
+  const result=plan();
+  assert.equal(result.tasks.find(row=>row.taskId==='b').stopRequested,true);
+  assert.deepEqual(states(result),{a:'stopped',b:'running',c:'stopped',d:'conflict'});
+  for (const roots of [['absent'],['a','a'],'a',null]) {
+    assert.throws(()=>planWork(graph,specs,{...options,stoppedRoots:roots}));
+  }
+});
+
+test('GitHub subissues honor selected stops even through a completed parent',()=>{
+  const tasks=['root','child','leaf','outside'].map((taskId,i)=>({
+    taskId,state:i===1?'CLOSED':'OPEN',stateReason:i===1?'COMPLETED':null,
+    hasExternalBlockers:false,blockedBy:i===3?['leaf']:[],
+    parentTaskId:[null,'root','child',null][i],hasExternalParent:false
+  }));
+  const specs=new Map(tasks.filter(t=>t.state==='OPEN').map(t=>[t.taskId,work()]));
+  const result=planWork({projectId:'project',tasks},specs,{slots:4,stoppedRoots:['root']});
+  assert.deepEqual(states(result),{root:'stopped',child:'done',leaf:'stopped',outside:'waiting'});
+  assert.deepEqual(result.ready,[]);
+});
+
+test('local parent cycles cannot promote work or expand a selected stop to an ancestor',()=>{
+  const specs=new Map(snapshot.tasks.map(t=>[t.taskId,work()]));
+  const graph={...snapshot,edges:[
+    {from:'a',to:'b',kind:'parent'},{from:'b',to:'c',kind:'parent'},
+    {from:'c',to:'a',kind:'parent'}
+  ]};
+  assert.throws(()=>planWork(graph,specs,options),{code:'INVALID_ARGUMENT'});
+  assert.throws(()=>planStopTargets(graph,{stoppedRoots:['b']}),{code:'INVALID_ARGUMENT'});
+  graph.edges.pop();
+  graph.edges.push({from:'d',to:'c',kind:'parent'},{from:'c',to:'a',kind:'predecessor'});
+  assert.deepEqual(planStopTargets(graph,{stoppedRoots:['b']}),new Set(['b','c']));
+  assert.deepEqual(states(planWork(graph,specs,options)),{a:'waiting',b:'ready',c:'ready',d:'ready'});
+});
+
+test('deep local hierarchies support shared children without recursive traversal',()=>{
+  const tasks=Array.from({length:12000},(_,i)=>task(String(i)));
+  const edges=tasks.slice(1).map(({taskId},i)=>({from:String(i),to:taskId,kind:'parent'}));
+  edges.push({from:'0',to:'11999',kind:'parent'});
+  assert.equal(planStopTargets({tasks,edges},{stoppedRoots:['0']}).size,tasks.length);
+  edges.push({from:'11999',to:'1',kind:'parent'});
+  assert.throws(()=>planWork({tasks,edges},new Map()),{code:'INVALID_ARGUMENT'});
 });

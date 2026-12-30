@@ -669,3 +669,17 @@ for (const change of ['withdraw','expire','elapsed','stop','cancel']) {
     assert.equal(sends,0);
   });
 }
+
+test('a second controller cannot reserve a case alias of a held directory',t=>{
+  const {api,reserve,dbFor,policy,specs}=fixture(t);
+  specs.get('build').writes=['src/Straße'];
+  specs.get('edit').reads=['SRC/STRAẞE/file'];
+  const first=reserve('build');
+  assert.ok(first.lease);
+  const second=workerBudget(dbFor(),policy);
+  assert.equal(reserve('edit',second,'two').reason,'plan-conflict');
+  assert.ok(reserve('independent',second,'two').lease);
+  assert.ok(api.release(first.lease));
+  specs.get('build').state='done';
+  assert.ok(reserve('edit',second,'two').lease);
+});

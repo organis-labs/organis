@@ -280,3 +280,20 @@ test('deep local hierarchies support shared children without recursive traversal
   edges.push({from:'11999',to:'1',kind:'parent'});
   assert.throws(()=>planWork({tasks,edges},new Map()),{code:'INVALID_ARGUMENT'});
 });
+
+test('portable path comparisons handle decomposed case pairs without changing grants',()=>{
+  for (const [dir,alias] of [['Straße','STRAẞE'],['İ','i\u0307'],['ΐ','Ϊ\u0301'],['한글','한글']]) {
+    const specs=new Map([
+      ['a',work([dir],{state:'running'})],
+      ['b',work([alias+'/file'])],
+      ['c',work([],{stage:'review',reads:[alias]})],
+      ['d',work([alias+'2/file'])]
+    ]);
+    assert.deepEqual(states(planWork(snapshot,specs,options)),
+      {a:'running',b:'conflict',c:'conflict',d:'ready'},dir);
+    assert.deepEqual(specs.get('a').writes,[dir]);
+    assert.deepEqual(specs.get('b').writes,[alias+'/file']);
+    specs.set('a',work([],{stage:'review',reads:[dir],state:'running'}));
+    assert.deepEqual(planWork(snapshot,specs,options).ready,['c','d']);
+  }
+});

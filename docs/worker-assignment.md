@@ -384,7 +384,13 @@ grant against the user's decisions. Require a matching independently approved
 scope digest in the policy result. Never echo a proposed digest as approval.
 The approved claim must reference the same artifact. The general launch callback
 receives the grant as its third argument. Enforce it in the tool adapter and
-resolve filesystem aliases before planning. Local AI is restricted to plan
+resolve filesystem aliases before planning. For conflict checks only, the
+planner decomposes logical paths, converts them to lowercase then uppercase
+and recomposes them. A writer holding `src/Straße` blocks both reads and
+writes under `SRC/STRAẞE`. Two readers can still share a path. The grant
+retains its original spelling. This conservative comparison can serialize
+distinct files on case-sensitive volumes. It cannot resolve symlinks, hard
+links or short names. Local AI is restricted to plan
 and review stages without writes. This API supplies no filesystem sandbox
 or AI transport. Use only approved input data with an isolated adapter.
 

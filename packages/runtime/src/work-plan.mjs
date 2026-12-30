@@ -13,7 +13,10 @@ function pathKey(path) {
   requirePlan(typeof path === 'string' && path.length <= 4096 && path.isWellFormed());
   const parts = path.split('/');
   requirePlan(parts.every(part => id(part) && !/[\\:*?"<>|]/.test(part) && !part.endsWith('.')));
-  return path.normalize('NFC').toUpperCase();
+  // Decompose first so dotted I and Greek accents compare consistently.
+  // Lowercase before expansion so both forms of sharp S map to SS.
+  // Keep this key private to conflict checks, never rewrite approved paths.
+  return path.normalize('NFD').toLowerCase().toUpperCase().normalize('NFC');
 }
 
 function access(spec) {

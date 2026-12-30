@@ -139,22 +139,32 @@ async function run(args,approve) {
       return {deviceId,fingerprint};
     } finally { db.close(); }
   }
-  requireValid(['inventory','review','compare','apply','export','verify'].includes(action) &&
+  requireValid(['inventory','review','compare','apply','export','verify','recover'].includes(action) &&
     args.length===(['review','compare','apply'].includes(action)?5:4) && /^[1-9][0-9]*$/.test(level) &&
     (!file || isAbsolute(file)));
+  requireValid(['codex','claude'].includes(tool) && Number.isSafeInteger(Number(level)));
   const dir=lstatSync(root);
   requireValid(dir.isDirectory() && (process.platform==='win32' ||
     (dir.uid===process.getuid() && (dir.mode & 0o077)===0)),'Use a private profile directory.');
   const base=realpathSync(root);
   const path=join(base,'packs.sqlite');
   const identity=regular(path);
-  const db=new DatabaseSync(path,{readOnly:action!=='apply'});
+  // Opening read-write lets SQLite recover its own interrupted transaction.
+  // Never remove journal files or reapply a pending package.
+  const db=new DatabaseSync(path,{readOnly:action!=='apply' && action!=='recover'});
   try {
     db.exec('PRAGMA trusted_schema=OFF');
     const profile=()=>db.prepare('SELECT device,signer FROM pack_profile WHERE id=1').get();
     const initial=profile();
     const {publicKey,fingerprint}=signer(initial.signer);
-    const store=skillPackStore(db,{deviceId:initial.device,os:process.platform,tool,toolApi:Number(level),publicKey});
+    const store=skillPackStore(db,{deviceId:initial.device,os:process.platform,tool,toolApi:Number(level),publicKey},{initialize:false});
+    if (action==='recover') {
+      requireValid(db.prepare('PRAGMA quick_check(1)').get()?.quick_check==='ok' &&
+        !db.prepare('PRAGMA foreign_key_check').get(),'Inconsistent skill pack profile.');
+      const report=store.inventory();
+      return {...report,valid:report.compatible!==false && !report.missing.length &&
+        !report.changed.length && !report.unexpectedCount};
+    }
     if (action==='export' || action==='verify') return snapshot(base,store,action);
     if (action==='inventory') return {deviceId:initial.device,fingerprint,...store.inventory()};
     const {stat,bytes}=source(file);
@@ -179,6 +189,10 @@ export async function packCommand(args,approve=confirm) {
   try { return await run(args,approve); }
   catch (error) {
     if (error instanceof RuntimeError) throw error;
+    // SQLITE_READONLY_ROLLBACK on a read-only open of an interrupted profile.
+    if (error?.code==='ERR_SQLITE_ERROR' && error.errcode===776 && args[0]!=='recover') {
+      throw new RuntimeError('INVALID_ARGUMENT','Keep the journal intact. Stop writers and run organis pack recover on the private profile.');
+    }
     throw new RuntimeError('INVALID_ARGUMENT','Check the private test profile, public key and package.');
   }
 }

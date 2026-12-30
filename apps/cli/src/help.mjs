@@ -209,12 +209,14 @@ Use the same state directory as the owning run.`,
 Usage:
   organis pack init <new-directory> <base64-ed25519-spki>
   organis pack inventory <directory> <codex|claude> <tool-api>
+  organis pack recover <directory> <codex|claude> <tool-api>
   organis pack export <directory> <codex|claude> <tool-api>
   organis pack verify <directory> <codex|claude> <tool-api>
   organis pack compare <directory> <codex|claude> <tool-api> <package>
   organis pack review <directory> <codex|claude> <tool-api> <package>
   organis pack apply <directory> <codex|claude> <tool-api> <package>
 
+Recover allows SQLite crash recovery without installing any package.
 Compare checks the signed selection without writing or printing the device ID.
 Use absolute paths and a separately trusted public key. Apply requires
 interactive confirmation. No provider files or credentials are changed.`,
@@ -230,7 +232,7 @@ Installing requires the standalone CLI bundle and a writable install location.`
 };
 
 const groupedCommands = {
-  pack: new Set(['init','inventory','review','apply','export','verify']),
+  pack: new Set(['init','inventory','review','compare','recover','apply','export','verify']),
   project: new Set(['github', 'discover', 'worktrees', 'guidance', 'task', 'list', 'add', 'new-project', 'link-checkout', 'unlink-checkout', 'history', 'sessions', 'brief', 'recall', 'resume-preview', 'patch-digest', 'review-transfer', 'compare-transfer', 'compare-summaries', 'compare-models', 'plan', 'devices', 'register-device', 'rename-device', 'pair-device', 'retire-device', 'reregister-device', 'record-memory', 'memory', 'evidence', 'new-task', 'derive-task', 'lineage', 'link-task', 'show', 'remove', 'set-path', 'remove-path']),
   run: new Set(['codex', 'fixture', 'list', 'show', 'events', 'deny', 'cancel', 'reconcile'])
 };

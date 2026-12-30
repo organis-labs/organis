@@ -100,6 +100,32 @@ file before committing. A negative response or a noninteractive input
 cannot approve an installation. Review again after any change. Treat the
 device UUID as private when sharing diagnostic output.
 
+### After an interrupted installation
+
+Stop other writers. Keep the entire private profile together, including any
+SQLite journal. Never remove the journal manually. If read-only inventory
+cannot open the profile after a crash, explicitly run the following command
+on that device with its tool and API level.
+
+```sh
+organis pack recover "$PROFILE" codex 2
+```
+
+This opens the existing database read-write so SQLite can roll back an
+unfinished transaction. It checks database consistency and the selected
+tool's inventory against the pinned signer. It never approves, installs
+or exports a package. Check the reported version before deciding whether
+to review a newer package. A commit may already have finished before the
+application quit. Repeating recovery does not replay an approval.
+
+Exit 0 indicates consistent inventory for the selected tool, including an
+empty slot. Exit 1 signals incompatible or mismatched items. Exit 2 means
+the profile could not be verified. Preserve damaged profiles for inspection.
+Existing CLI profiles must contain both inventory tables. Reopening one
+through the runtime requires `skillPackStore(db, target, { initialize: false })`.
+Recovery cannot detect a coherent rollback of the entire database or replace
+a missing trust anchor. Check other tools and devices separately.
+
 Only the test profile changes. The CLI does not enroll a physical device,
 edit an agent configuration, or install files into a tool directory.
 

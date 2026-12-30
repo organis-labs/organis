@@ -498,3 +498,99 @@ test('compare checks two isolated profiles against one signed choice without dis
   writeFileSync(file,Buffer.from(choice.toString().replace('review-basics','private-extra')));
   await assert.rejects(packCommand(['compare',...one.args]),/signature/);
 });
+
+test('recover a hot journal without replaying the approved update or touching another profile',async t=>{
+  const {spawnSync}=await import('node:child_process');
+  const {packCommand}=await import('../apps/cli/src/pack.mjs');
+  const {dir,bundle,target,items}=fixture(t);
+  const key=target.publicKey.export({format:'der',type:'spki'}).toString('base64');
+  const a=join(dir,'a'), b=join(dir,'b'), selection=join(dir,'selection.json');
+  const old=bundle({os:[process.platform],items:items.slice(0,1)});
+  const update=bundle({os:[process.platform],version:2,items:items.slice(1)});
+  writeFileSync(selection,old);
+  for (const profile of [a,b]) {
+    await packCommand(['init',profile,key]);
+    await packCommand(['apply',profile,'codex','2',selection],()=>true);
+  }
+  const file=join(a,'packs.sqlite');
+  const peer=readFileSync(join(b,'packs.sqlite'));
+  const db=new DatabaseSync(file);
+  try { db.exec('CREATE TABLE pressure(data BLOB)'); } finally { db.close(); }
+  const child=spawnSync(process.execPath,['tests/fixtures/pack-interrupt.mjs'],{
+    input:JSON.stringify({file,update:update.toString('base64')}),encoding:'utf8',timeout:15000});
+  assert.equal(child.status,77,child.stderr);
+  const journal=readFileSync(file+'-journal');
+  assert.ok(journal.length>512 && journal[0]!==0);
+  const cli=(...args)=>spawnSync(process.execPath,['apps/cli/src/main.mjs','pack',...args],{encoding:'utf8',timeout:15000});
+  const args=[a,'codex','2'];
+  const before=cli('inventory',...args);
+  assert.equal(before.status,2);
+  assert.match(before.stderr,/organis pack recover/);
+  assert.ok(!before.stderr.includes(a));
+  assert.deepEqual(readFileSync(file+'-journal'),journal);
+  const recovered=cli('recover',...args);
+  assert.equal(recovered.status,0,recovered.stderr);
+  const report=JSON.parse(recovered.stdout);
+  assert.equal(report.installedVersion,1);
+  assert.deepEqual(report.applied,[items[0].id]);
+  assert.equal(report.deviceId,undefined);
+  assert.equal(JSON.parse(cli('compare',...args,selection).stdout).valid,true);
+  assert.deepEqual(readFileSync(join(b,'packs.sqlite')),peer);
+  writeFileSync(selection,update);
+  await assert.rejects(packCommand(['apply',...args,selection],()=>false),/approval/);
+  assert.equal((await packCommand(['inventory',...args])).installedVersion,1);
+  await packCommand(['apply',...args,selection],()=>true);
+  assert.equal((await packCommand(['inventory',...args])).installedVersion,2);
+  assert.equal((await packCommand(['inventory',b,'codex','2'])).installedVersion,1);
+});
+
+test('a partial profile never regains an empty version history during apply or recovery',async t=>{
+  const {packCommand}=await import('../apps/cli/src/pack.mjs');
+  const {dir,bundle,target}=fixture(t);
+  const root=join(dir,'profile'),selection=join(dir,'selection.json');
+  const key=target.publicKey.export({format:'der',type:'spki'}).toString('base64');
+  await packCommand(['init',root,key]);
+  const args=[root,'codex','2'];
+  const apply=['apply',...args,selection];
+  writeFileSync(selection,bundle({os:[process.platform],version:2}));
+  await packCommand(apply,()=>true);
+  const file=join(root,'packs.sqlite');
+  const db=new DatabaseSync(file);
+  try { db.exec('DROP TABLE pack_items; DROP TABLE pack_slots'); } finally { db.close(); }
+  const prior=readFileSync(file);
+  writeFileSync(selection,bundle({os:[process.platform]}));
+  await assert.rejects(packCommand(apply,()=>true),/Incomplete/);
+  await assert.rejects(packCommand(['recover',...args]),/Incomplete/);
+  assert.deepEqual(readFileSync(file),prior);
+});
+
+test('recover diagnoses an inconsistent projection without changing it or exposing local names',async t=>{
+  const {spawnSync}=await import('node:child_process');
+  const {packCommand}=await import('../apps/cli/src/pack.mjs');
+  const {dir,bundle,target}=fixture(t);
+  const root=join(dir,'profile'),selection=join(dir,'selection.json');
+  const key=target.publicKey.export({format:'der',type:'spki'}).toString('base64');
+  const identity=await packCommand(['init',root,key]);
+  const args=[root,'codex','2'];
+  writeFileSync(selection,bundle({os:[process.platform]}));
+  await packCommand(['apply',...args,selection],()=>true);
+  const file=join(root,'packs.sqlite');
+  const db=new DatabaseSync(file);
+  try {
+    db.exec("UPDATE pack_items SET id='private-extra',content='private-body' WHERE id='check-tests'");
+  } finally { db.close(); }
+  const before=readFileSync(file);
+  const cli=(...argv)=>spawnSync(process.execPath,['apps/cli/src/main.mjs','pack',...argv],{encoding:'utf8'});
+  const result=cli('recover',...args);
+  assert.equal(result.status,1,result.stderr);
+  const report=JSON.parse(result.stdout);
+  assert.equal(report.valid,false);
+  assert.deepEqual(report.missing,['check-tests']);
+  assert.equal(report.unexpectedCount,1);
+  for (const value of ['private-extra','private-body',identity.deviceId,root]) {
+    assert.ok(!(result.stdout+result.stderr).includes(value));
+  }
+  assert.equal(cli('recover',...args,selection).status,2);
+  assert.deepEqual(readFileSync(file),before);
+  for (const cmd of ['recover','compare']) assert.equal(cli(cmd,'--help').status,0);
+});

@@ -86,12 +86,16 @@ export function readSkillSnapshot(db, { deviceId, os, tool, toolApi, publicKey }
   return Object.freeze(current);
 }
 
-export function skillPackStore(db, { deviceId, os, tool, toolApi, publicKey }) {
+export function skillPackStore(db, { deviceId, os, tool, toolApi, publicKey }, { initialize = true } = {}) {
   validateTarget({ deviceId, os, tool, toolApi, publicKey });
   const target = Object.freeze({ deviceId, os, tool, toolApi });
   const reviewed = new WeakMap();
   const used = new WeakSet();
-  db.exec(`
+  // Existing CLI profiles must never recreate a lost version history.
+  const count = db.prepare(`SELECT count(*) AS n FROM sqlite_schema
+    WHERE type='table' AND name IN ('pack_slots','pack_items')`).get().n;
+  requirePack(count === 2 || (count === 0 && initialize === true), 'Incomplete skill pack profile.');
+  if (count === 0) db.exec(`
     CREATE TABLE IF NOT EXISTS pack_slots (
       device TEXT NOT NULL, tool TEXT NOT NULL, id TEXT NOT NULL, bundle BLOB NOT NULL,
       PRIMARY KEY(device, tool, id)

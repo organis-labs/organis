@@ -9,7 +9,7 @@ if (args[0] === '--version') {
     await new Promise(() => {});
   }
   if (mode === 'version-failed') process.exit(3);
-  const versions = { unsupported: '0.172.0', older: '0.163.9', latest: '0.171.0', intermediate: '0.169.2' };
+  const versions = { unsupported: '0.172.1', older: '0.163.9', latest: '0.172.0', intermediate: '0.169.2' };
   console.log(`codex-cli ${versions[mode] ?? '0.164.0'}`);
   process.exit(0);
 }
@@ -33,6 +33,15 @@ input.on('line', line => {
     if (mode === 'rpc-error') send({ id: message.id, error: { code: -1, message: 'PRIVATE_ERROR_SECRET' } });
     else send({ id: message.id, result: { requiresOpenaiAuth: true, account: mode === 'signed-out' ? null
       : { type: mode === 'unknown-auth' ? 'future' : 'chatgpt', email: 'PRIVATE_ACCOUNT_SECRET', planType: 'private' } } });
+  }
+  if (message.method === 'account/rateLimits/read') {
+    if (message.params?.supportsLunaReserve!==false || message.params?.excludeResetCreditDetails!==true)
+      throw new Error('Unexpected usage request');
+    const primary={usedPercent:mode==='bad-percent'?101:92,windowDurationMins:300,
+      resetsAt:mode==='old-reset'?1:Math.floor(Date.now()/1000)+3600};
+    send({id:message.id,result:{accountId:'PRIVATE_ID',ordinaryUsageAllowed:mode!=='blocked',
+      rateLimitUpsell:'PRIVATE_UPSELL',rateLimits:{primary,secondary:{usedPercent:25,windowDurationMins:null,resetsAt:null},
+        credits:'PRIVATE_CREDITS',limitName:'PRIVATE_NAME'},rateLimitsByLimitId:{PRIVATE_MODEL:{}}}});
   }
   if (message.method === 'windowsSandbox/readiness') send({ id: message.id, result: { status: mode === 'sandbox-missing' ? 'notConfigured' : 'ready' } });
 });

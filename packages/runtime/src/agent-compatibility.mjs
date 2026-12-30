@@ -1,5 +1,5 @@
 const minimumCodexMinor = 164;
-const maximumCodexMinor = 171;
+const maximumCodexMinor = 172;
 export const codexVersionRange = `0.${minimumCodexMinor}.0–0.${maximumCodexMinor}.0`;
 
 export function parseCodexVersion(output) {

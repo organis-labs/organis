@@ -26,7 +26,7 @@ The shared runtime module performs these steps with a temporary empty working
 directory and an allowlisted environment:
 
 1. Discover the executable and run `--version` without a shell.
-2. Accept stable Codex CLI versions from **0.164.0 through 0.171.0** inclusive.
+2. Accept stable Codex CLI versions from **0.164.0 through 0.172.0** inclusive.
    Versions outside this range stop before an app-server starts. The same
    range applies to the read-only runner and approval intake.
 3. Start `app-server --stdio`; disable apps, plugins, hooks, native multi-agent

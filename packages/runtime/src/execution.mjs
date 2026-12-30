@@ -1,3 +1,5 @@
+import {sampleOwnedTree} from './run-rss.mjs';
+import {savedRunLookup} from './session-directory.mjs';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -135,6 +137,135 @@ export class LocalRuntime {
     return this.#db(() => toSnapshot(this.#requireRow(id)));
   }
 
+  // Only the runtime holding the spawned child can sample a Codex tree.
+  // A persisted PID or a reopened state directory confers no such authority.
+  async sampleRunMemory(id) {
+    const local=this.#locals.get(id);
+    const current=()=>{
+      if (!local?.codex || !local.ready || !local.child || this.#closed || this.#closing ||
+          local.done || local.exitInfo || local.persistenceFailed || this.#locals.get(id)!==local)
+        throw Error('Run memory unavailable');
+      const row=this.#runRow(id);
+      if (row?.owner_id!==this.ownerId || row.state!=='running' ||
+          row.process_pid!==local.child.pid || row.grandchild_pid!==local.grandchildPid)
+        throw Error('Run memory unavailable');
+      return row;
+    };
+    const before=current();
+    const sample=await sampleOwnedTree(local.child,local.grandchildPid);
+    const after=current();
+    if (before.attempt_id!==after.attempt_id || before.task_id!==after.task_id ||
+        before.command_id!==after.command_id) throw Error('Run memory unavailable');
+    return Object.freeze({...sample,task:after.task_id,command:after.command_id,runId:id});
+  }
+
+  // Host-only projection. Do not load workspace paths, output or other runs
+  // while resolving a room command. The caller must also check current grants.
+  boundRoomRun(commandId, {realmId,logicalProjectId,ownerHostId,roomId,participantId}, messageDigest) {
+    if (typeof messageDigest !== 'string' || !/^[0-9a-f]{64}$/.test(messageDigest)) return null;
+    return this.#db(() => {
+      const row = this.#store.get(`SELECT r.id AS runId,r.task_id AS taskId,r.attempt_id AS attemptId,
+        r.state,r.ownership_retained AS retained,json_extract(e.data,'$.binding.checkoutId') AS checkoutId
+        FROM commands c JOIN runs r ON r.id=c.run_id AND r.command_id=c.command_id
+        JOIN events e ON e.run_id=r.id AND e.type='run_created'
+        WHERE c.command_id=? AND c.kind='startCodex' AND r.room_id=? AND r.participant_id=?
+          AND json_extract(e.data,'$.messageDigest')=?
+          AND json_extract(e.data,'$.binding.realmId')=?
+          AND json_extract(e.data,'$.binding.logicalProjectId')=?
+          AND json_extract(e.data,'$.binding.hostId')=?
+          AND json_extract(e.data,'$.binding.taskId')=r.task_id`,
+        commandId,roomId,participantId,messageDigest,realmId,logicalProjectId,ownerHostId);
+      if (!row?.checkoutId) return null;
+      const {retained,...run}=row;
+      return {...run,ownershipRetained:Boolean(retained)};
+    });
+  }
+
+  // This lookup has no dispatch path, including after an owner restart.
+  roomSteerStatus(runId,attemptId,steerId) {
+    return this.#db(()=>{
+      const row=this.#store.get(`SELECT EXISTS(SELECT 1 FROM events e WHERE e.run_id=r.id
+        AND e.type='steer_accepted' AND json_extract(e.data,'$.steerId')=c.command_id) AS accepted
+        FROM commands c JOIN runs r ON r.id=c.run_id
+        WHERE c.kind='steerRoomTurn' AND c.command_id=? AND r.id=? AND r.attempt_id=?`,
+        steerId,runId,attemptId);
+      return {runId,attemptId,steerId,status:row?(row.accepted?'accepted':'unknown'):'unseen'};
+    });
+  }
+
+  // Claim before IPC. A lost receipt is deliberately indeterminate, never
+  // a reason to resend. Only the process owning this live turn can dispatch.
+  steerRoomTurn(target,text) {
+    const {commandId,runId,attemptId,steerId,inputDigest}=target;
+    const local=this.#locals.get(runId);
+    const denied=()=>{ throw new RuntimeError('SCOPE_DENIED','Turn cannot accept this instruction.'); };
+    if (typeof text!=='string' || !text.trim() || !text.isWellFormed() || text.includes('\0') ||
+        Buffer.byteLength(text)>16384 || !UUID.test(steerId) ||
+        createHash('sha256').update(text).digest('hex')!==inputDigest) denied();
+    const fingerprint=hash([commandId,runId,attemptId,inputDigest]);
+    const prior=this.#db(()=>this.#store.tx(()=>{
+      const store=this.#store;
+      const row=store.get(`SELECT r.state,r.owner_id FROM runs r JOIN events e ON e.run_id=r.id
+        WHERE r.id=? AND r.command_id=? AND r.attempt_id=? AND r.task_id=?
+          AND e.type='run_created' AND json_extract(e.data,'$.messageDigest')=?
+          AND json_extract(e.data,'$.binding.checkoutId')=?`,
+        runId,commandId,attemptId,target.taskId,target.digest,target.checkoutId);
+      if (!row) denied();
+      const existing=store.get('SELECT * FROM commands WHERE command_id=?',steerId);
+      if (existing) {
+        if (existing.kind!=='steerRoomTurn' || existing.run_id!==runId || existing.payload_hash!==fingerprint) denied();
+        return store.get(`SELECT 1 FROM events WHERE run_id=? AND type='steer_accepted'
+          AND json_extract(data,'$.steerId')=?`,runId,steerId)?'accepted':'unknown';
+      }
+      if (row.owner_id!==this.ownerId || row.state!=='running' || !local?.turnId || local.result ||
+          local.done || local.unsafe || local.persistenceFailed || local.steering || this.#closing ||
+          !local.child?.connected) denied();
+      store.run('INSERT INTO commands(command_id,kind,payload_hash,run_id,created_at) VALUES(?,?,?,?,?)',
+        steerId,'steerRoomTurn',fingerprint,runId,now());
+      store.addEvent(runId,'steer_requested',{steerId});
+      return null;
+    }));
+    if (!prior) {
+      local.steering=steerId;
+      try {
+        local.child.send({type:'steer',turnId:local.turnId,steerId,text},()=>{});
+      } catch { /* Keep the claim until the turn ends. */ }
+    }
+    return {runId,attemptId,steerId,status:prior??'unknown'};
+  }
+
+  // Read state and its history in one SQLite snapshot. Never select event
+  // payloads or expose the global sequence shared by unrelated projects.
+  roomProgress(runId,attemptId,after=0) {
+    if (!Number.isSafeInteger(after) || after<0) return null;
+    return this.#db(() => {
+      const rows=this.#store.all(`SELECT r.state,r.ownership_retained AS retained,count(*) OVER () AS total,
+        CASE e.type WHEN 'run_created' THEN 'queued' WHEN 'process_started' THEN 'running'
+          WHEN 'approval_requested' THEN 'awaiting_approval' WHEN 'approval_denied' THEN 'running'
+          WHEN 'cancel_requested' THEN 'cancelling' ELSE e.type END AS phase
+        FROM runs r JOIN events e ON e.run_id=r.id
+        WHERE r.id=? AND r.attempt_id=? AND r.room_id IS NOT NULL
+          AND e.type IN ('run_created','process_started','approval_requested','approval_denied',
+            'cancel_requested','completed','failed','interrupted','cancelled')
+        ORDER BY e.sequence LIMIT 100 OFFSET ?`,runId,attemptId,after);
+      if (!rows.length || (!after && rows[0].phase!=='queued') ||
+          (after+rows.length===rows[0].total && rows.at(-1).phase!==rows[0].state)) return null;
+      return {state:rows[0].state,ownershipRetained:Boolean(rows[0].retained),
+        through:rows[0].total,progress:rows.map(({phase},i)=>({sequence:after+i+1,state:phase}))};
+    });
+  }
+
+  // A distinct projection for an explicitly authorized result request.
+  roomAnswer(runId,attemptId) {
+    return this.#db(() => {
+      const row=this.#store.get(`SELECT e.data FROM events e JOIN runs r ON e.run_id=r.id
+        WHERE r.id=? AND r.attempt_id=? AND r.state='completed' AND e.type='codex_answer'`,
+        runId,attemptId);
+      const text=row && JSON.parse(row.data).text;
+      return typeof text==='string' ? text.slice(0,32768) : null;
+    });
+  }
+
   /** @returns {import('./execution-types.mjs').RunSnapshot[]} */
   listRuns() {
     return this.#db(() => this.#store.all('SELECT * FROM runs ORDER BY created_at DESC, rowid DESC').map(toSnapshot));
@@ -186,7 +317,23 @@ export class LocalRuntime {
   }
 
   /** @param {import('./execution-types.mjs').CodexRequest} options @returns {Promise<import('./execution-types.mjs').AcceptedRun>} */
-  async startCodex({ projectId, taskId, prompt, executable, model, commandId, profile, fileChangeWorkspaceId, roomId, participantId } = {}) {
+  async startCodex(options = {}) {
+    return this.#startCodex(options);
+  }
+
+  // Host adapter only. Room requests cannot choose a file-change target or profile.
+  async startRoomCodex({projectId,taskId,commandId,roomId,participantId,prompt,executable,model},
+    messageDigest, withGrant) {
+    if (typeof messageDigest!=='string' || !/^[0-9a-f]{64}$/.test(messageDigest) ||
+        typeof withGrant!=='function' || ![taskId,commandId,roomId,participantId].every(
+          id=>typeof id==='string' && UUID.test(id))) {
+      throw new RuntimeError('SCOPE_DENIED','Invalid room execution request.');
+    }
+    return this.#startCodex({projectId,taskId,commandId,roomId,participantId,prompt,
+      executable,model,profile:'cli'}, {messageDigest,withGrant});
+  }
+
+  async #startCodex({ projectId, taskId, keepSession=false, resumeRun, prompt, executable, model, commandId, profile, fileChangeWorkspaceId, roomId, participantId }, room) {
     if (this.#closing || this.#closed) throw new RuntimeError('RUNTIME_CLOSED', 'The runtime is closed.');
     if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > 16384) {
       throw new RuntimeError('INVALID_ARGUMENT', 'The Codex prompt must contain 1 to 16384 UTF-8 bytes.');
@@ -203,15 +350,22 @@ export class LocalRuntime {
     if (model !== undefined && !isAgentModelId(model)) {
       throw new RuntimeError('INVALID_ARGUMENT', 'Use a valid Codex model ID.');
     }
+    const durable=keepSession || resumeRun!==undefined;
+    if (typeof keepSession!=='boolean' || (resumeRun!==undefined &&
+        (keepSession || typeof resumeRun!=='string' || !UUID.test(resumeRun))) ||
+        (durable && (!taskId || profile!=='cli' || room || roomId || fileChangeWorkspaceId!==undefined))) {
+      throw new RuntimeError('INVALID_ARGUMENT','Use --task-id and either --keep-session or --resume-run with a local CLI task.');
+    }
     const target = await this.#codexWorkspace(projectId, taskId);
     const fileChange = fileChangeWorkspaceId !== undefined;
     if (fileChange && target.fileId !== fileChangeWorkspaceId) {
       throw new RuntimeError('SCOPE_DENIED', 'The project changed. Select the file again.');
     }
-    const payloadHash = hash({ kind: 'startCodex', ...(target.binding ? {binding:target.binding} : {}), projectId, fileId: target.fileId, prompt, executable: executable ?? null, profile,
+    const payloadHash = hash({ kind: 'startCodex', ...(durable ? {keepSession,resumeRun} : {}), ...(room ? {messageDigest:room.messageDigest} : {}), ...(target.binding ? {binding:target.binding} : {}), projectId, fileId: target.fileId, prompt, executable: executable ?? null, profile,
       ...(model === undefined ? {} : { model }), ...(fileChange ? { fileChange } : {}), ...(roomId ? { roomId, participantId } : {}) });
-    return this.#enqueue(target, { kind: 'startCodex', commandId, roomId, participantId, mode: CODEX_MODE, durationMs: CODEX_DURATION_MS, scope: 'read-only',
-      payloadHash, codex: { projectId, executable, model, prompt, profile, fileId: target.fileId, fileChange } });
+    const enqueue = () => this.#enqueue(target, { kind: 'startCodex', messageDigest:room?.messageDigest, commandId, roomId, participantId, mode: CODEX_MODE, durationMs: CODEX_DURATION_MS, scope: 'read-only',
+      payloadHash, codex: { ...(durable ? {session:{binding:target.binding,resumeRun}} : {}), projectId, executable, model, prompt, profile, fileId: target.fileId, fileChange } });
+    return room ? room.withGrant(target.binding,enqueue) : enqueue();
   }
 
   async inspectCodexFileChangeTarget(projectId, target) {
@@ -255,7 +409,7 @@ export class LocalRuntime {
     });
   }
 
-  async applyCodexFileChange(runId, { signal }) {
+  async applyCodexFileChange(runId, { signal, beforeApply = undefined }) {
     const { replacement } = this.previewCodexFileChange(runId);
     const proposal = this.#fileChanges.get(runId);
     this.#fileChanges.delete(runId);
@@ -264,6 +418,9 @@ export class LocalRuntime {
     if (this.#closing || workspace.canonical !== proposal.workspace || workspace.fileId !== proposal.workspaceId) {
       throw new RuntimeError('SCOPE_DENIED', 'The project changed. Ask Codex for a new proposal.');
     }
+    // A native confirmation can expire during asynchronous workspace resolution.
+    beforeApply?.();
+    signal.throwIfAborted();
     // Record authorization before the filesystem operation. This event does not assert that the write succeeded.
     this.#db(() => this.#store.tx(() => this.#store.addEvent(runId, 'codex_file_change_authorized', {})));
     this.#db(() => this.#store.tx(() => {
@@ -291,7 +448,7 @@ export class LocalRuntime {
     return binding ? {...target,binding} : target;
   }
 
-  #enqueue({ canonical, key, fileId, binding }, { kind, commandId, mode, durationMs, scope, roomId, participantId, payloadHash, codex }) {
+  #enqueue({ canonical, key, fileId, binding }, { kind, commandId, mode, durationMs, scope, roomId, participantId, payloadHash, codex, messageDigest }) {
     if (this.#closing || this.#closed) throw new RuntimeError('RUNTIME_CLOSED', 'The runtime is closed.');
     const ids = {
       runId: randomUUID(), taskId: binding?.taskId ?? randomUUID(), attemptId: randomUUID(), commandId: commandId ?? randomUUID(),
@@ -305,6 +462,22 @@ export class LocalRuntime {
           return { duplicate: true, run: toSnapshot(this.#requireRow(existing.run_id)) };
         }
         throw new RuntimeError('COMMAND_CONFLICT', 'commandId was already used for a different command.');
+      }
+      if (codex?.session) {
+        const {resumeRun}=codex.session;
+        store.db.exec(`CREATE TABLE IF NOT EXISTS codex_local_session(
+          run TEXT PRIMARY KEY REFERENCES runs(id), accountCheck TEXT NOT NULL
+        ) STRICT`);
+        codex.session.runId=ids.runId;
+        if (resumeRun) {
+          // Resolve a local run, never a caller-supplied provider thread ID.
+          const prior=savedRunLookup(store.db,true)?.get(resumeRun,binding.taskId);
+          const original=JSON.parse(prior?.binding ?? 'null');
+          if (!prior || !Object.keys(binding).every(k=>binding[k]===original?.[k])) {
+            throw new RuntimeError('INVALID_ARGUMENT','Select the latest completed saved run in this checkout.');
+          }
+          codex.session.previous={threadId:prior.threadId,turnId:prior.turnId,accountCheck:prior.accountCheck};
+        }
       }
       const busy = store.all('SELECT * FROM workspaces WHERE key=? OR file_id=?', key, fileId)
         .find(row => row.busy_run_id);
@@ -323,7 +496,8 @@ export class LocalRuntime {
         ids.commandId, kind, payloadHash, ids.runId, stamp);
       store.run('DELETE FROM workspaces WHERE key=? OR file_id=?', key, fileId);
       store.run('INSERT INTO workspaces(key,file_id,path,busy_run_id) VALUES(?,?,?,?)', key, fileId, canonical, ids.runId);
-      store.addEvent(ids.runId, 'run_created', { mode, durationMs, scope, ...(binding ? {binding} : {}) });
+      store.addEvent(ids.runId, 'run_created', { mode, durationMs, scope,
+        ...(messageDigest ? {messageDigest} : {}), ...(binding ? {binding} : {}) });
       return { duplicate: false, run: this.#snapshot(ids.runId) };
     }));
     if (result.duplicate) return result;
@@ -665,7 +839,16 @@ export class LocalRuntime {
       if (local.child.connected) local.child.send({ type }, () => {});
     } else if (message.type === 'turn') {
       const { threadId, turnId, version } = message;
-      this.#store.tx(() => this.#store.addEvent(local.id, 'codex_turn_started', { threadId, turnId, version }));
+      this.#store.tx(() => {
+        if (local.codex.session) this.#store.run('INSERT INTO codex_local_session VALUES(?,?)',local.id,message.accountCheck);
+        this.#store.addEvent(local.id, 'codex_turn_started', { threadId, turnId, version,
+          ...(local.codex.session ? {savedLocally:true} : {}) });
+      });
+      local.turnId=turnId;
+    } else if (message.type === 'steer-accepted') {
+      if (!local.steering || message.steerId!==local.steering || message.turnId!==local.turnId) return;
+      this.#store.tx(()=>this.#store.addEvent(local.id,'steer_accepted',{steerId:local.steering}));
+      local.steering=null;
     } else if (message.type === 'approval') {
       const { approvalId, method } = message;
       if (typeof approvalId !== 'string' || !UUID.test(approvalId) || !isCodexApprovalMethod(method)) {

@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm';
 
 const renderer = readFileSync(new URL('../apps/desktop/agents.js', import.meta.url), 'utf8');
 
-function questionUI(results, fileChange = {}) {
+function questionUI(results, fileChange = {}, organisAgents = {}) {
   const elements = new Map();
   const timers = [];
   const cancellations = [];
@@ -20,7 +20,7 @@ function questionUI(results, fileChange = {}) {
   }
   runInNewContext(renderer, {
     document: { querySelector: select },
-    window: { organisExecution: {
+    window: { organisAgents, organisExecution: {
       ...fileChange,
       startCodex: async () => ({ id: 'run-1' }),
       codexResult: async () => {
@@ -177,4 +177,27 @@ test('desktop keeps the start buttons disabled until file-change cancellation co
   assert.equal(ui.send.disabled, false);
   assert.equal(propose.disabled, false);
   assert.equal(status.textContent, 'File change cancelled.');
+});
+
+test('Codex account usage is explicit, handles restrictions and clears stale results on failure',async ()=>{
+  let calls=0;
+  const {select}=questionUI([],{}, {codexUsage:async()=>{
+    if (++calls===3) throw new Error('PRIVATE');
+    return {observedAt:1000,blocked:calls===2,windows:[{name:'primary',minutes:300,usedPercent:90,resetAt:5000}]};
+  }});
+  const button=select('#codex-usage'), status=select('#codex-status');
+  assert.equal(calls,0);
+  const first=button.handlers.click();
+  assert.equal(select('#login-codex').disabled,true);
+  await button.handlers.click();
+  await first;
+  assert.equal(calls,1);
+  assert.match(status.textContent,/300 min: 90% used, resets .*Near the limit/);
+  await button.handlers.click();
+  assert.match(status.textContent,/usage restricted/);
+  await button.handlers.click();
+  assert.match(status.textContent,/usage unavailable/);
+  assert.doesNotMatch(status.textContent,/PRIVATE|90%/);
+  assert.equal(button.disabled,false);
+  assert.equal(select('#codex-model').value,'synthetic');
 });

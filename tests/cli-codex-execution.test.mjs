@@ -90,7 +90,7 @@ test('CLI sends an inline option-like prompt as literal text', { timeout: 15000 
   assert.equal((await query('run', 'list')).runs.length, 1);
 });
 
-test('CLI selects a catalog model on Codex 0.171.0 and does not silently substitute one', { timeout: 15000 }, async t => {
+test('CLI selects a catalog model on Codex 0.172.0 and does not silently substitute one', { timeout: 15000 }, async t => {
   const { start, query } = await setup(t);
   for (const [scenario, expected] of [['model-selected', 'completed'], ['model-missing', 'failed']]) {
     const launched = start(scenario, ['--prompt', prompt, '--model', 'fixture-model']);
@@ -321,6 +321,12 @@ test('explicit local task survives two separate synthetic Codex attempts', {time
     assert.equal(run.session.provider,'codex');
     assert.equal(run.session.originHostId,binding.hostId);
     assert.ok(run.session.sessionId);
+    assert.equal(run.session.resumable,false);
   }
+  const preview=await query('project','resume-preview',registration.id,taskId,binding.hostId,'codex');
+  assert.equal(preview.route,'new-session');
+  assert.equal(preview.routeReason,'session-reuse-unavailable');
+  assert.equal(preview.writeAllowed,false);
+  assert.ok(!JSON.stringify(preview).includes(history.runs[0].session.sessionId));
   assert.ok(!JSON.stringify(history).includes(prompt));
 });

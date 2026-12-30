@@ -4,7 +4,36 @@ const codexStatus = document.querySelector('#codex-status');
 const codexPath = document.querySelector('#codex-path');
 const loginCodexButton = document.querySelector('#login-codex');
 const cancelLoginButton = document.querySelector('#cancel-codex-login');
+const usageButton = document.querySelector('#codex-usage');
 let checkingCodex = false;
+
+function describeUsage(snapshot) {
+  if (!snapshot) return 'Account usage unavailable. Check your Codex connection and try again.';
+  const format = time => new Date(time).toLocaleString();
+  const lines = [`Account usage checked at ${format(snapshot.observedAt)}.`];
+  for (const {name, minutes, usedPercent, resetAt} of snapshot.windows) {
+    const label = minutes ? `${minutes} min` : name;
+    const reset = resetAt ? `resets ${format(resetAt)}` : 'reset time unknown';
+    lines.push(`${label}: ${usedPercent}% used, ${reset}.`);
+  }
+  if (snapshot.blocked) lines.push('Limit reached or usage restricted. Wait and check again.');
+  else if (snapshot.windows.some(row => row.usedPercent >= 90)) lines.push('Near the limit. Wait or review model options.');
+  lines.push('Account limits only. Your selected model has not changed.');
+  return lines.join(' ');
+}
+
+usageButton.addEventListener('click', async () => {
+  if (checkingCodex) return;
+  checkingCodex = true;
+  usageButton.disabled = loginCodexButton.disabled = checkCodexButton.disabled = chooseCodexButton.disabled = true;
+  codexStatus.textContent = 'Checking Codex account usage…';
+  try { codexStatus.textContent = describeUsage(await window.organisAgents.codexUsage()); }
+  catch { codexStatus.textContent = describeUsage(null); }
+  finally {
+    checkingCodex = false;
+    usageButton.disabled = loginCodexButton.disabled = checkCodexButton.disabled = chooseCodexButton.disabled = false;
+  }
+});
 for (const agent of ['codex', 'claude']) {
   const model = document.querySelector(`#${agent}-model`);
   let saved = '';
@@ -38,6 +67,7 @@ async function connectCodex(login) {
   if (checkingCodex) return;
   checkingCodex = true;
   loginCodexButton.disabled = checkCodexButton.disabled = chooseCodexButton.disabled = true;
+  usageButton.disabled = true;
   cancelLoginButton.hidden = !login;
   codexStatus.textContent = login ? 'Complete Codex sign-in in your browser.' : 'Checking Codex…';
   try {
@@ -47,7 +77,7 @@ async function connectCodex(login) {
     if (result.executable) codexPath.textContent = result.executable;
   } catch { codexStatus.textContent = 'The Codex connection is unavailable. Restart Organis and try again.'; }
   finally {
-    checkingCodex = false;
+    checkingCodex = usageButton.disabled = false;
     cancelLoginButton.hidden = true;
     loginCodexButton.disabled = checkCodexButton.disabled = chooseCodexButton.disabled = false;
   }

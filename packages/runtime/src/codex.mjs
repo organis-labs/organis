@@ -90,8 +90,29 @@ export async function resolveCodex({ executable, env = process.env, platform = p
 
 // No shell, terminal scraping, credential file access, or persistent session.
 // Injectable process dependencies and platform keep protocol tests portable.
+// Account percentages are informational. They cannot authorize a model or
+// establish its remaining units, price or daily allowance.
+function usageSnapshot(response) {
+  const limits=response?.rateLimits;
+  const observedAt=Date.now();
+  const windows=[];
+  for (const name of ['primary','secondary']) {
+    const window=limits?.[name];
+    if (window==null) continue;
+    const {usedPercent,windowDurationMins,resetsAt}=window;
+    const resetAt=resetsAt==null ? null : resetsAt*1000;
+    if (!Number.isFinite(usedPercent) || usedPercent<0 || usedPercent>100 ||
+        (windowDurationMins!=null && (!Number.isSafeInteger(windowDurationMins) || windowDurationMins<=0)) ||
+        (resetAt!==null && (!Number.isSafeInteger(resetsAt) || resetAt<=observedAt || resetAt>8640000000000000))) return null;
+    windows.push({name,usedPercent,minutes:windowDurationMins ?? null,resetAt});
+  }
+  const blocked=response?.ordinaryUsageAllowed===false || limits?.spendControlReached===true ||
+    limits?.rateLimitReachedType!=null || windows.some(w=>w.usedPercent>=100);
+  return windows.length || blocked ? {observedAt,blocked,windows} : null;
+}
+
 export function createCodexChecker({ launch = spawn, resolve = resolveCodex, timeoutMs = 15000, closeMs = 2000, platform = process.platform } = {}) {
-  return async function check({ executable, profile, signal } = {}) {
+  return async function check({ executable, profile, signal, includeUsage=false } = {}) {
     let directory;
     let connection;
     let selected;
@@ -137,6 +158,12 @@ export function createCodexChecker({ launch = spawn, resolve = resolveCodex, tim
           : 'Run organis agent codex login, then check again.')
           : code ? messages[code] : 'Codex connection verified. This check does not run a task.',
         authentication: { status: authenticated ? 'signed-in' : account.requiresOpenaiAuth ? 'signed-out' : 'not-required', kind: auth?.type ?? null }, sandbox };
+      if (includeUsage===true && !code && auth?.type==='chatgpt') {
+        const response=await connection.request('account/rateLimits/read', {
+          supportsLunaReserve:false, excludeResetCreditDetails:true
+        });
+        result.usage=usageSnapshot(response);
+      }
     } catch (error) {
       const code = Object.hasOwn(messages, error.code) ? error.code : 'CODEX_PROTOCOL_ERROR';
       result = { ok: false, code, message: messages[code] };

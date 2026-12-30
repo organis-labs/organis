@@ -13,12 +13,12 @@ function fixture(t, { empty = false } = {}) {
   const projectId = randomUUID();
   const target = path.join(directory, 'note.txt');
   const inputs = [];
-  const state = { now: 1000, text: 'original\n', identity: 'original', replacement: 'approved\n',
+  const state = { now: 1000, elapsed: 0, text: 'original\n', identity: 'original', replacement: 'approved\n',
     writes: 0, picks: 0, approve: true, discard: 0, verdict: 'passed' };
   const journal = openCollaborationJournal(directory);
   const plan = { summary: 'Change one line.', instructions: 'Replace original.', criteria: ['Keep the newline.'] };
   const deps = {
-    journal, now: () => state.now,
+    journal, now: () => state.now, elapsed: () => state.elapsed,
     selectFile: async () => { state.picks++; return target; },
     inspect: async (project, selected) => {
       assert.equal(project, projectId);
@@ -361,4 +361,70 @@ test('a review result is rejected if the approved revision changes during review
   assert.equal(result.applied, true);
   assert.match(result.message, /changed since approval/);
   assert.equal(f.state.writes, 1);
+});
+
+test('approval uses elapsed time even with a frozen or backwards wall clock',async t=>{
+  for (const kind of ['frozen','rewound','invalid','elapsed-backwards']) {
+    const f=fixture(t);
+    const pending=await f.untilProposal();
+    if (kind==='rewound') f.state.now--;
+    if (kind==='invalid') f.state.elapsed=Number.NaN;
+    if (kind==='frozen') f.state.elapsed=600000;
+    if (kind==='elapsed-backwards') f.state.elapsed=-1;
+    assert.equal((await f.room.apply(pending.id,pending.attempt)).phase,'cancelled');
+    assert.equal(f.state.discard,1);
+    assert.equal(f.state.writes,0);
+  }
+});
+
+test('native confirmation cannot outlive the approval or reuse an observed expiry',async t=>{
+  const f=fixture(t);
+  const pending=await f.untilProposal();
+  const confirm=f.deps.fileChange.approve;
+  f.deps.fileChange.approve=(id,check)=>{
+    f.state.elapsed=600001;
+    return confirm(id,check);
+  };
+  const result=await f.room.apply(pending.id,pending.attempt);
+  assert.equal(result.phase,'failed');
+  assert.match(result.message,/expired/);
+  assert.equal(f.state.writes,0);
+  const g=fixture(t);
+  const other=await g.untilProposal();
+  g.state.now=other.approvalExpiresAt;
+  const expiring=g.room.status();
+  g.state.now=other.approvalExpiresAt-1;
+  const retry=g.room.apply(other.id,other.attempt);
+  await Promise.allSettled([expiring,retry]);
+  assert.equal(g.state.writes,0);
+  assert.equal((await g.room.status()).phase,'cancelled');
+});
+
+test('cancellation after write authorization cannot hide an unknown result or replay the change',async t=>{
+  for (const lost of ['throw','false','confirmed']) {
+    const f=fixture(t);
+    const task=await f.untilProposal();
+    const authorized=Promise.withResolvers(),finish=Promise.withResolvers();
+    f.deps.fileChange.approve=async (_id,authorize)=>{
+      authorize();
+      f.state.writes++;
+      authorized.resolve();
+      await finish.promise;
+      if (lost==='throw') throw new Error('lost write reply');
+      return lost==='confirmed';
+    };
+    const applying=f.room.apply(task.id,task.attempt);
+    await authorized.promise;
+    const cancellation=f.room.cancel(task.id,task.attempt);
+    finish.resolve();
+    const expected=lost==='confirmed'?'cancelled':'verification-required';
+    for (const result of await Promise.all([applying,cancellation])) {
+      assert.equal(result.phase,expected);
+      assert.equal(result.applied,lost==='confirmed');
+    }
+    const reopened=createCollaboration(f.deps);
+    assert.equal((await reopened.status()).phase,expected);
+    await assert.rejects(reopened.apply(task.id,task.attempt));
+    assert.equal(f.state.writes,1);
+  }
 });

@@ -42,7 +42,7 @@ test('connection check uses only discovery RPCs, redacts account data and closes
 });
 
 test('Codex accepts the upper bound and intermediate releases', async () => {
-  for (const [mode, version] of [['latest', '0.171.0'], ['intermediate', '0.169.2']]) {
+  for (const [mode, version] of [['latest', '0.172.0'], ['intermediate', '0.169.2']]) {
     const result = await checker(mode).check();
     assert.equal(result.ok, true);
     assert.equal(result.version, version);
@@ -138,4 +138,61 @@ test('CLI connection errors are one JSON record and unknown arguments fail befor
   assert.equal(invalid.status, 2);
   assert.equal(JSON.parse(invalid.stderr).code, 'INVALID_ARGUMENT');
   assert.equal(invalid.stdout, '');
+});
+
+test('explicit Codex usage reads only account windows and never exposes private billing fields',async t=>{
+  const directory=await mkdtemp(path.join(tmpdir(),'organis-usage-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const record=path.join(directory,'requests.json');
+  const {check}=checker('blocked',{record,platform:'darwin'});
+  const result=await check({includeUsage:true});
+  assert.equal(result.ok,true);
+  assert.deepEqual(JSON.parse(await readFile(record,'utf8')).requests,
+    ['initialize','initialized','account/read','account/rateLimits/read']);
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE|accountId|credits|planType|rateLimitUpsell/);
+  const {windows,observedAt,blocked}=result.usage;
+  assert.equal(blocked,true);
+  assert.ok(windows[0].resetAt>observedAt && windows[0].resetAt<=observedAt+3600000);
+  assert.deepEqual(windows[0],{name:'primary',minutes:300,usedPercent:92,resetAt:windows[0].resetAt});
+  assert.deepEqual(windows[1],{name:'secondary',minutes:null,usedPercent:25,resetAt:null});
+});
+
+test('invalid or expired Codex usage is unavailable and signed out sessions skip the request',async ()=>{
+  for (const mode of ['old-reset','bad-percent']) {
+    const result=await checker(mode).check({includeUsage:true});
+    assert.equal(result.ok,true);
+    assert.equal(result.usage,null);
+  }
+  const result=await checker('signed-out').check({includeUsage:true});
+  assert.equal(result.code,'CODEX_AUTH_REQUIRED');
+  assert.equal(result.usage,undefined);
+});
+
+test('the trusted budget consumes a Codex check without retaining account or billing metadata',async t=>{
+  const {DatabaseSync}=await import('node:sqlite');
+  const {workerBudget}=await import('../packages/runtime/src/worker-budget.mjs');
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  const api=workerBudget(db,{authorize:()=>({allowed:true,requireAccountUsage:true})});
+  const account='fixture';
+  const job={task:'demo',account,model:'model',kind:'review',contextTokens:10,
+    inputBytes:10,cpu:10,gpu:0,units:5,micros:0};
+  for(let n=0;n<20;n++) api.record(job,{parentMiB:10,childrenMiB:0});
+  function preview(){
+    const at=Date.now(), empty={ram:0,cpu:0,gpu:0,slots:0};
+    return api.reviewModels(job,{id:'host',at,paused:false,total:{ram:500,cpu:100,gpu:0,slots:1},
+      used:empty,safety:empty},{at,account,model:job.model,limit:100,used:0,
+      limitMicros:0,usedMicros:0,resetAt:at+3600000}).models[0];
+  }
+  assert.equal(preview().reason,'account-usage-missing');
+  for (const [mode,expected] of [['blocked','account-blocked'],['ready','available'],
+    ['bad-percent','account-blocked'],['signed-out','account-blocked']]) {
+    const result=await api.refreshCodexUsage(account,checker(mode,{platform:'darwin'}).check);
+    assert.equal(result.available,['blocked','ready'].includes(mode),mode);
+    const row=preview();
+    assert.equal(row.reason,expected,mode);
+    if (mode==='ready') assert.equal(row.accountWindows[0].usedPercent,92);
+  }
+  assert.doesNotMatch(JSON.stringify(db.prepare('SELECT * FROM worker_reading').all()),
+    /PRIVATE|accountId|credits|planType|rateLimitUpsell/);
 });

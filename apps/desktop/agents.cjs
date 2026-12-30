@@ -40,6 +40,8 @@ exports.createAgentController = async ({ app, trustedSender, getWindow, smokeExe
     models[agent] = model || undefined;
   });
   const operations = {
+    codexUsage: signal => codex.checkCodex({ executable, profile: 'desktop', signal, includeUsage:true })
+      .then(result=>result.ok ? result.usage ?? null : null),
     checkCodex: signal => codex.checkCodex({ executable, profile: 'desktop', signal }),
     loginCodex: signal => codex.loginCodex({ executable, profile: 'desktop', signal }),
     checkClaude: signal => claude.checkClaude({ executable: claudeExecutable, profile: 'desktop', signal }),

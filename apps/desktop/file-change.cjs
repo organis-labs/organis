@@ -89,6 +89,7 @@ exports.createFileChangeController = ({ runtime, dialog, getWindow, getCodexExec
       const change = pending;
       if (!change?.preview || change.confirming || change.cancellation || change.id !== id) throw new Error('This proposal is no longer available.');
       change.confirming = true;
+      let authorized = false;
       const { signal } = change.abort;
       try {
         const confirmation = await dialog.showMessageBox(getWindow(), {
@@ -97,11 +98,14 @@ exports.createFileChangeController = ({ runtime, dialog, getWindow, getCodexExec
           signal
         });
         if (confirmation.response !== 1 || signal.aborted) return false;
-        beforeApply?.();
-        await runtime.applyCodexFileChange(change.runId, { signal });
+        await runtime.applyCodexFileChange(change.runId, { signal, beforeApply: () => {
+          beforeApply?.();
+          authorized = true;
+        } });
         return true;
       } catch (error) {
-        if (signal.aborted) return false;
+        // Cancellation cannot prove that an authorized replacement did not land.
+        if (signal.aborted && !authorized) return false;
         throw error;
       } finally {
         runtime.discardCodexFileChange(change.runId);

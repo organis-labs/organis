@@ -1,7 +1,7 @@
 
 # Codex read-only CLI preview
 
-R04 supports one ephemeral turn using Codex CLI 0.164.0 through 0.171.0 from the CLI or desktop. The project ID
+R04 supports one ephemeral turn using Codex CLI 0.164.0 through 0.172.0 from the CLI or desktop. The project ID
 selects a trusted, registered, host-local working directory. The registry's
 workspace-write settings remain preferences. This preview supplies its own fixed
 policy and rejects registrations with additional path rules.
@@ -21,7 +21,18 @@ confirmed completion and can cancel via the same local runtime. On Windows both
 profiles select Codex's non-admin sandbox and still require readiness. Missing
 sign-in, unsupported executables and sandbox or turn failures are reported
 without returning the login response or credential data. Each prompt starts a
-new turn in a new ephemeral thread.
+new turn in a new ephemeral thread by default.
+
+The CLI can explicitly retain a linked task with `--keep-session` and
+resume its latest completed run with `--resume-run`. Desktop, room and
+file change flows remain ephemeral. The local runtime stores a per-run
+digest of the account email and run ID for mismatch detection. Treat it as
+sensitive. It cannot establish account identity or distinguish organizations
+using the same email. The worker checks the CLI login, local binding,
+withdrawal state, workspace, original thread ID and latest completed turn
+before sending a new prompt. A mismatch stops execution. A native client
+outside Organis does not share the workspace lock, so do not use another
+client on this thread concurrently.
 
 ## Execution and records
 

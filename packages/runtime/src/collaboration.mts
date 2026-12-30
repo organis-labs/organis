@@ -57,6 +57,7 @@ interface CollaborationOptions {
   };
   verifyCodexTermination: (id?: string, commandId?: string) => Promise<boolean>;
   now?: () => number;
+  elapsed?: () => number;
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -165,13 +166,28 @@ export function openCollaborationJournal(directory: string) {
 }
 
 export function createCollaboration({
-  journal, selectFile, inspect, claude, fileChange, verifyCodexTermination, now = Date.now
+  journal, selectFile, inspect, claude, fileChange, verifyCodexTermination, now = Date.now, elapsed = () => performance.now()
 }: CollaborationOptions) {
   let task: JournalTask | null;
   let preparing = false;
   let operation: StageOperation | undefined;
   let expected: TargetSelection | undefined;
   let proposalId: string | undefined;
+  // Pending proposals never survive a restart. Keep their elapsed-time
+  // deadline process-local and latch any observed clock regression.
+  let approvalClock: { wall: number; tick: number; start: number } | undefined;
+  function approvalExpired(deadline: number) {
+    const wall = now(), tick = elapsed();
+    if (!approvalClock || !Number.isSafeInteger(wall) || !Number.isSafeInteger(deadline)
+      || !Number.isFinite(tick) || wall < approvalClock.wall || tick < approvalClock.tick
+      || wall >= deadline || tick - approvalClock.start >= approvalLifetime) {
+      approvalClock = undefined;
+      return true;
+    }
+    approvalClock.wall = wall;
+    approvalClock.tick = tick;
+    return false;
+  }
   let closing = false;
 
   function save(next: JournalTask) {
@@ -222,6 +238,7 @@ export function createCollaboration({
 
   function restore() {
     task = journal.read();
+    approvalClock = undefined;
     expected = undefined;
     proposalId = undefined;
     // Pending approvals and paid model turns never replay after reopening.
@@ -265,11 +282,11 @@ export function createCollaboration({
 
   async function status() {
     if (!operation && task && !task.dismissed && task.phase === 'awaiting-approval'
-      && task.approvalExpiresAt !== undefined && now() >= task.approvalExpiresAt) {
+      && task.approvalExpiresAt !== undefined && approvalExpired(task.approvalExpiresAt)) {
       const expiring = task;
+      proposalId = undefined;
       await fileChange.discard();
       if (task === expiring) {
-        proposalId = undefined;
         move('cancelled', 'The file approval expired. No change was applied for this attempt.');
       }
     }
@@ -351,7 +368,7 @@ export function createCollaboration({
         const code = errorCode(error);
         const unverified = code === 'TERMINATION_UNVERIFIED' || code === 'CLAUDE_TERMINATION_UNVERIFIED';
         const cancelled = controller.signal.aborted;
-        if (unverified || (stage === 'apply' && activeTask().applied !== true && active.writeAuthorized && !cancelled)) {
+        if (unverified || (stage === 'apply' && activeTask().applied !== true && active.writeAuthorized)) {
           move('verification-required', 'The result could not be confirmed. Check the file before starting another task.',
             { interruptedStage: stage, runs: updateRun({ errorCode: code ?? 'UNVERIFIED' }) });
         } else {
@@ -394,10 +411,12 @@ export function createCollaboration({
         onRun: id => tracked({ id, commandId: run.id })
       });
       if (signal.aborted || !proposal) return { phase: 'cancelled', message: 'No file change was applied.' };
+      const wall = now(), tick = elapsed();
+      approvalClock = Number.isSafeInteger(wall) && Number.isFinite(tick) ? { wall, tick, start: tick } : undefined;
       proposalId = proposal.id;
       const { id: _, ...preview } = proposal;
       return { phase: 'awaiting-approval', message: 'Review the original and proposed replacement.',
-        proposal: preview, approvalExpiresAt: now() + approvalLifetime };
+        proposal: preview, approvalExpiresAt: wall + approvalLifetime };
     }, { abortChild: () => fileChange.discard() });
   }
 
@@ -406,15 +425,16 @@ export function createCollaboration({
     const { approvalExpiresAt, proposal } = task;
     const pendingId = proposalId;
     if (approvalExpiresAt === undefined || !proposal || !pendingId) throw invalid('This proposal is no longer available.');
-    if (now() >= approvalExpiresAt) return status();
+    if (approvalExpired(approvalExpiresAt)) return status();
     return runStage('apply', 'applying', 'Confirm the file write in the approval dialog.', async (_run, signal, tracked) => {
       const applied = await fileChange.approve(pendingId, () => {
         signal.throwIfAborted();
-        if (now() >= approvalExpiresAt) throw invalid('The file approval expired. No change was applied for this attempt.');
+        if (approvalExpired(approvalExpiresAt)) throw invalid('The file approval expired. No change was applied for this attempt.');
         tracked({ approvedAt: now() });
         if (operation) operation.writeAuthorized = true;
       });
       proposalId = undefined;
+      if (!applied && operation?.writeAuthorized) throw invalid('The authorized write was not confirmed.');
       if (!applied) return { phase: 'cancelled', message: 'The file approval was cancelled.' };
       return { phase: signal.aborted ? 'cancelled' : 'ready-to-review',
         message: signal.aborted ? 'The file was applied. Follow-up review was cancelled.' : 'The file was applied. Review what will be sent to Claude.',

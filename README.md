@@ -177,8 +177,12 @@ groupings, not prerequisites. A parent can wait for a child when the parent
 explicitly lists it in `blockedBy`. Missing fields, cycles or changed visible
 parent relationships during the two reads suppress the entire preview.
 
-The preview rejects more than 100 Project items or 50 blockers per selected
-issue. With selected issues, it reads their details twice in batches of 25.
+The preview reads up to five pages of 100 Project items, including drafts
+and pull requests. It rejects more than 500 items, 100 distinct issues in
+the selected repositories or 50 blockers per selected issue. Repeated issue
+references on different cards count once toward the issue limit. A repeated
+card, a missing continuation cursor or a changed total within a pass aborts
+the read. The preview reads selected issue details twice in batches of 25.
 It checks private visibility and selected membership before, between and
 after those reads. If the projected tasks differ, it discards both results.
 An access error, redacted item, incomplete page or failed recheck

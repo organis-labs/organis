@@ -28,7 +28,10 @@ const a = issue('a'), b = issue('b'), c = issue('private-id', 'Example/other');
 const page = (nodes, more) => ({totalCount: nodes.length, nodes, pageInfo: {hasNextPage: more}});
 let data;
 if (query.startsWith('query Membership')) {
-  assert.deepEqual(variables, {login: 'example', number: 12});
+  const paged = mode.includes('paged');
+  const after = variables.after;
+  if (paged && after !== undefined) assert.match(after,/^private-cursor-[1-4]$/);
+  assert.deepEqual(variables, {login: 'example', number: 12, ...(after ? {after} : {})});
   assert.ok(!query.includes('title'));
   const organization = query.includes('organization(login: $login)');
   assert.equal(organization, process.env.OWNER_KIND === 'organization');
@@ -45,8 +48,33 @@ if (query.startsWith('query Membership')) {
   rows.push({content: {__typename: 'PullRequest'}}, {content: {__typename: 'DraftIssue'}});
   if (mode === 'redacted') rows.push({content: null});
   data = {[organization && mode !== 'wrongOwner' ? 'organization' : 'user']:{login:'Example', projectV2: {id:'p', number:12, public:mode === 'public',
-    items:page(rows, mode === 'truncated')}}};
+    items:page(rows.map((row,i)=>({id:'card-'+i,...row})), mode === 'truncated')}}};
+  if (paged) {
+    assert.ok(query.includes('after: $after') && query.includes('endCursor'));
+    const project=data[organization?'organization':'user'].projectV2;
+    const offset=after ? 100*Number(after.slice(-1)) : 0;
+    const length=mode==='paged-max'?500:mode==='paged-loop'?201:101;
+    const cards=Array.from({length},(_,i)=>({id:'card-'+i,content:{__typename:'DraftIssue'}}));
+    cards[0].content=rows[0].content;
+    cards[length-1].content=rows[2].content;
+    if (mode==='paged-over-selection') {
+      for (let i=0;i<101;i++) cards[i].content={__typename:'Issue',...issue('issue-'+i)};
+    }
+    if (mode==='paged-repeat') cards[100].id=cards[0].id;
+    if (mode==='paged-redacted') cards[100].content=null;
+    if (after && mode==='paged-denied') { console.error('fixture-token'); process.exit(1); }
+    if (after && mode==='paged-public') project.public=true;
+    if (after && mode==='paged-moved') project.id='other';
+    const totalCount=mode==='paged-limit'?501:mode==='paged-count' && after?102:length;
+    const nodes=cards.slice(offset,offset+100);
+    if (mode==='paged-short' && after) nodes.pop();
+    project.items={totalCount,nodes,pageInfo:{
+      hasNextPage:offset+100<length,
+      endCursor:mode==='paged-no-cursor'?null:'private-cursor-'+(mode==='paged-loop'?1:offset/100+1)
+    }};
+  }
 } else {
+  if (mode.startsWith('paged-') && mode!=='paged-max') fs.writeFileSync('unexpected-details','');
   assert.ok(query.startsWith('query Details') && query.includes('blockedBy') && query.includes('stateReason'));
   assert.deepEqual(variables.ids, ['a','b']);
   if (mode === 'revoked') fs.writeFileSync('read','');
@@ -467,4 +495,39 @@ test('a local policy read cannot revive a project invalidated during that read',
     readLocal(){source.invalidate();return {specs:new Map()};}});
   assert.ok(await source.refresh(()=>({projectId:'p',tasks:[]})));
   assert.deepEqual(source.readPlan(),{current:false});
+});
+
+test('multi-page selection keeps cross-page blockers without returning private card metadata',t=>{
+  const run=fixture(t,true);
+  for (const extra of [[],['--organization','--worker-ids','--hierarchy']]) {
+    const result=run(extra.length?'worker-paged':'paged',[...flags,...extra]);
+    assert.equal(result.status,0,result.stderr);
+    const {tasks}=JSON.parse(result.stdout);
+    assert.equal(tasks.length,2);
+    assert.deepEqual(tasks[0].blockedBy,[tasks[1].taskId]);
+    if (extra.length) {
+      assert.equal(tasks[1].parentTaskId,tasks[0].taskId);
+      assert.ok(!Object.hasOwn(tasks[0],'title'));
+    }
+    assert.doesNotMatch(result.stdout,/private-cursor|card-|private-id/);
+  }
+});
+
+test('the fifth membership page still contributes dependencies to the first',t=>{
+  const result=fixture(t,true)('paged-max');
+  assert.equal(result.status,0,result.stderr);
+  const {tasks}=JSON.parse(result.stdout);
+  assert.equal(tasks.length,2);
+  assert.deepEqual(tasks[0].blockedBy,[tasks[1].taskId]);
+});
+
+test('inconsistent project pages never yield partial output',t=>{
+  const run=fixture(t,true);
+  for (const failure of ['repeat','denied','public','moved','count','short','loop',
+                         'redacted','limit','no-cursor','over-selection']) {
+    const result=run('paged-'+failure);
+    assert.equal(result.status,1,failure);
+    assert.equal(result.stdout,'',failure);
+    assert.doesNotMatch(result.stderr,/fixture-token|private-cursor|Synthetic task/);
+  }
 });

@@ -6,14 +6,14 @@ import { issueHierarchy } from '../../../packages/runtime/src/work-plan.mjs';
 import { RuntimeError } from '../../../packages/runtime/src/contracts.mjs';
 
 // Only fetch issue titles after matching project membership and the repository allowlist.
-const membership = organization => `query Membership($login: String!, $number: Int!) {
+const membership = organization => `query Membership($login: String!, $number: Int!, $after: String) {
   ${organization ? 'organization' : 'user'}(login: $login) {
     login
     projectV2(number: $number) {
       id number public
-      items(first: 100) {
-        totalCount pageInfo { hasNextPage }
-        nodes { content { __typename ... on Issue { id repository { nameWithOwner } } } }
+      items(first: 100, after: $after) {
+        totalCount pageInfo { hasNextPage endCursor }
+        nodes { id content { __typename ... on Issue { id repository { nameWithOwner } } } }
       }
     }
   }
@@ -71,21 +71,45 @@ function repository(issue) {
 }
 
 async function selectProject(variables, allowed, organization, guard) {
-  const data = await query(membership(organization), variables, guard);
-  const owner = organization ? data.organization : data.user;
-  const project = owner.projectV2;
-  check(owner.login.toLowerCase() === variables.login.toLowerCase() && project.public === false &&
-    project.number === variables.number && typeof project.id === 'string' && project.id);
   const selected = new Map();
-  for (const { content } of complete(project.items)) {
-    if (['DraftIssue', 'PullRequest'].includes(content.__typename)) continue;
-    check(content.__typename === 'Issue');
-    const name = repository(content);
-    if (!allowed.has(name)) continue;
-    check(!selected.has(content.id) || selected.get(content.id) === name);
-    selected.set(content.id, name);
+  // Project cards can repeat an issue, but a repeated card across pages can
+  // displace a dependency. Count every card, including drafts and PRs.
+  const cards = new Set();
+  const cursors = new Set();
+  let id, count, after;
+  for (let page = 0; page < 5; page++) {
+    const data = await query(membership(organization), { ...variables, after }, guard);
+    const owner = organization ? data.organization : data.user;
+    const project = owner.projectV2;
+    check(owner.login.toLowerCase() === variables.login.toLowerCase() && project.public === false &&
+      project.number === variables.number && typeof project.id === 'string' && project.id);
+    const { nodes, totalCount, pageInfo } = project.items;
+    check(Number.isSafeInteger(totalCount) && totalCount >= 0 && totalCount <= 500);
+    if (page === 0) {
+      id = project.id;
+      count = totalCount;
+    }
+    check(id === project.id && count === totalCount && Array.isArray(nodes) &&
+      nodes.length === Math.min(100, count - cards.size));
+    for (const card of nodes) {
+      check(typeof card.id === 'string' && card.id && !cards.has(card.id));
+      cards.add(card.id);
+      const { content } = card;
+      if (['DraftIssue', 'PullRequest'].includes(content.__typename)) continue;
+      check(content.__typename === 'Issue');
+      const name = repository(content);
+      if (!allowed.has(name)) continue;
+      check(!selected.has(content.id) || selected.get(content.id) === name);
+      selected.set(content.id, name);
+      check(selected.size <= 100);
+    }
+    check(pageInfo.hasNextPage === (cards.size < count));
+    if (!pageInfo.hasNextPage) return { id, selected };
+    after = pageInfo.endCursor;
+    check(typeof after === 'string' && after.length > 0 && after.length <= 4096 && !cursors.has(after));
+    cursors.add(after);
   }
-  return { id: project.id, selected };
+  throw new Error('Incomplete project response.');
 }
 
 function taskId(id, worker) {

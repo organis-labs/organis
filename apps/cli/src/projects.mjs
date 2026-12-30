@@ -142,7 +142,7 @@ export async function projectCommand([command, ...args]) {
       const { reviewTransfer, compareTransfer } = await import('../../../packages/runtime/src/resume-transfer.mjs');
       try {
         if (command === 'compare-transfer') {
-          console.log(JSON.stringify(withGuidance(compareTransfer(incoming,preview)),null,values.json ? 0 : 2));
+          console.log(JSON.stringify(withGuidance(compareTransfer(incoming,preview),{transfer:true}),null,values.json ? 0 : 2));
         } else {
           const { randomUUID } = await import('node:crypto');
           const bytes=reviewTransfer(preview.history,{includeUnresolved:values['include-unresolved'],taskId:second,target:third,checkout:fourth,

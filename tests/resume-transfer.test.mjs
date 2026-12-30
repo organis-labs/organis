@@ -1119,3 +1119,26 @@ test('stalled source reads expire without a clock callback and live permission c
   assert.equal(state.sends,0);
   assert.equal(state.listeners.size,0);
 });
+
+test('destination identifies checkout differences only after checking the binding',t=>{
+  const {b,send,live}=fixture(t);
+  const bytes=send();
+  const history={binding:b,tasks:[],runs:[],memory:[]};
+  for (const [change,issue] of [
+    [{},undefined],
+    [{commit:'c'.repeat(40)},'different-commit'],
+    [{commit:null},'missing-head'],
+    [{incompleteIndex:true},'incomplete-index'],
+    [{dirty:false,changes:undefined},'missing-patch'],
+    [{changes:undefined},'unchecked-patch'],
+    [{changes:'sha256:'+'d'.repeat(64)},'different-patch']
+  ]) {
+    const checkout={...live.target,...change};
+    const report=compareTransfer(bytes,{history,checkout},10);
+    assert.equal(report.codeIssue,issue);
+    assert.equal(report.writeAllowed,false);
+    assert.equal(report.blockers.includes('reconcile-code-and-patch'),Boolean(issue));
+    const mismatch=compareTransfer(bytes,{history:{...history,binding:null},checkout},10);
+    assert.deepEqual(mismatch,{writeAllowed:false,comparison:'unknown',blockers:['verify-destination-binding']});
+  }
+});

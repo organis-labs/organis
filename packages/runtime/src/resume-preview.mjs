@@ -59,7 +59,7 @@ export function resumePreview(history, taskId, targetHostId, provider, checkout)
 }
 
 // Explain only the local observation. Never infer that the destination matches.
-function comparisonIssue(memory,checkout) {
+export function comparisonIssue(memory,checkout) {
   if (!memory?.latest) return 'missing-record';
   if (!checkout) return;
   if (checkout.incompleteIndex) return 'incomplete-index';
@@ -101,11 +101,14 @@ const remedies = {
   'confirm-current-permissions': 'Ask the current controller to verify the requested permissions.',
   'acquire-exclusive-claim': 'Obtain a single writer claim from the shared authority before launching.'
 };
-export function withGuidance(report) {
+export function withGuidance(report,{transfer=false}={}) {
+  const checkoutAction=transfer && report.codeIssue==='unchecked-patch'
+    ? 'Review the local changes and run project compare-transfer --selected-patch with the approved paths and exact review document on stdin.'
+    : codeGuidance[report.codeIssue];
   return {...report, resolutions:report.blockers.map(code=>({code,
     action:code==='review-unresolved'
       ? 'Unresolved items · '+report.unresolvedCount+'. Review the complete list in the original task record before continuing.'
       : code==='reconcile-code-and-patch' && Object.hasOwn(codeGuidance,report.codeIssue)
-        ? codeGuidance[report.codeIssue]
+        ? checkoutAction
       : remedies[code] ?? 'Stop and review the unresolved condition.'}))};
 }

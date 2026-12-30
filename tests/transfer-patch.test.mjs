@@ -217,6 +217,15 @@ test('a reviewed patch survives independent registration and is rechecked before
     const document=reviewOutput.stdout.trimEnd();
     assert.ok(!document.includes('selected text'));
     const compare=['compare-transfer',b.registrationId];
+    const plain=spawnSync(process.execPath,['apps/cli/src/main.mjs','project',...compare,
+      '--state-dir',join(root,'receiver-state'),'--json'],{input:document,encoding:'utf8'});
+    assert.equal(plain.status,0,plain.stderr);
+    const pending=JSON.parse(plain.stdout);
+    assert.equal(pending.codeIssue,'unchecked-patch');
+    assert.equal(pending.writeAllowed,false);
+    assert.match(pending.resolutions.find(r=>r.code==='reconcile-code-and-patch').action,
+      /compare-transfer --selected-patch/);
+    assert.ok(!plain.stdout.includes('selected text'));
     assert.notEqual(run('receiver-state',compare,{paths:names}).status,0);
     const report=run('receiver-state',compare,{paths:names,document});
     assert.equal(report.status,0,report.stderr);

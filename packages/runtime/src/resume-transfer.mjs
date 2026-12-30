@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {compareMemory} from './task-memory.mjs';
-import {resumePreview,verificationBlockers,hasHandoffOwner} from './resume-preview.mjs';
+import {comparisonIssue,resumePreview,verificationBlockers,hasHandoffOwner} from './resume-preview.mjs';
 import {claimControl,localClaims} from './local-claim.mjs';
 
 // Only an authenticated receiver can present this transient capability.
@@ -87,6 +87,8 @@ export function compareTransfer(bytes,preview,now=Date.now()) {
   }
   if (!Number.isSafeInteger(now) || now<0 || now>=ticket.expires) blockers.push('request-new-review');
   const comparison=compareMemory(ticket,preview.checkout);
+  // Compare the incoming revision, not any older local task record.
+  const codeIssue=comparisonIssue({latest:ticket,comparison},preview.checkout);
   if (!['same-commit','same-changes'].includes(comparison)) blockers.push('reconcile-code-and-patch');
   if (!preview.history.tasks.some(t=>t.taskId===ticket.taskId)) blockers.push('link-task');
   const memory=preview.history.memory.find(row=>row.taskId===ticket.taskId);
@@ -115,7 +117,7 @@ export function compareTransfer(bytes,preview,now=Date.now()) {
     'confirm-current-permissions','acquire-exclusive-claim');
   const unresolvedCount=ticket.unresolved?.length;
   if (unresolvedCount) blockers.unshift('review-unresolved');
-  return {writeAllowed:false,comparison,blockers,...(unresolvedCount?{unresolvedCount}:{})};
+  return {writeAllowed:false,comparison,blockers,...(codeIssue?{codeIssue}:{}),...(unresolvedCount?{unresolvedCount}:{})};
 }
 
 // Source-side release gate. Rebuild from current history so a changed note,

@@ -98,12 +98,23 @@ Revocation alone cannot prove an already started process has exited.
 ## When Git reports no changes
 
 The preview includes untracked files even if local Git settings hide them.
-It checks the index when status looks clean. A skipped or assumed-unchanged
+It checks the index even when status already lists changes. A skipped or assumed-unchanged
 entry, a submodule, or an unreadable index (including output over 32 MiB)
 prevents a matching baseline. Inspect the flags locally with `git ls-files -v`.
 Use a complete checkout and repeat verification. The preview never changes
 index flags or follows a submodule. This check does not cover ignored files,
 prove byte equality, or replace the execution-time ownership check.
+
+## Understanding destination differences
+
+After the destination binding matches, `compare-transfer` can report a
+`codeIssue` alongside the existing blockers. The comparison uses the reviewed
+source revision and the current destination checkout. An incomplete index or
+missing HEAD prevents comparison. A different commit requires revision review
+before patch comparison. Preserve local edits before resolving a missing or
+different patch. For `unchecked-patch`, repeat `project compare-transfer`
+with `--selected-patch` and provide the approved paths and original document
+on stdin. A matching result never grants write access.
 
 ## Returning to an existing task
 

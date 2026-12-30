@@ -81,7 +81,8 @@ test('only explicitly linked checkouts share the task graph; replacement cannot 
     assert.equal(report.comparison,'transfer-required');
     assert.ok(report.blockers.includes('link-task'));
     assert.deepEqual(report.resolutions.map(r=>r.code),report.blockers);
-    assert.match(report.resolutions.find(r=>r.code==='reconcile-code-and-patch').action,/missing files/);
+    assert.equal(report.codeIssue,'local-edits');
+    assert.match(report.resolutions.find(r=>r.code==='reconcile-code-and-patch').action,/preserve local edits/);
     assert.ok(report.blockers.includes('reconcile-code-and-patch'));
     assert.ok(!received.stdout.includes(event.next[0]));
     const expired=JSON.parse(compare(JSON.stringify({...ticket,expires:1})).stdout);

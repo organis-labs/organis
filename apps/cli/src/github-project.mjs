@@ -58,9 +58,9 @@ async function query(document, variables, guard) {
   return response.data;
 }
 
-function complete(connection) {
+function completeBlockers(connection) {
   check(connection.pageInfo.hasNextPage === false && Array.isArray(connection.nodes) &&
-    connection.nodes.length === connection.totalCount);
+    connection.nodes.length <= 50 && connection.nodes.length === connection.totalCount);
   return connection.nodes;
 }
 
@@ -149,7 +149,7 @@ async function readDetails(ids, selected, worker, hierarchy, guard) {
       }
       const blockedBy = new Set();
       let hasExternalBlockers = false;
-      for (const blocker of complete(issue.blockedBy)) {
+      for (const blocker of completeBlockers(issue.blockedBy)) {
         const name = repository(blocker);
         if (!selected.has(blocker.id)) {
           hasExternalBlockers=true;
@@ -191,7 +191,7 @@ async function loadTasks(variables, allowed, organization, worker, hierarchy, gu
   const rows=[...tasks.values()].map(({external,...row})=>row);
   if (hierarchy) issueHierarchy(rows);
   check(new Set(rows.map(row=>row.taskId)).size===rows.length);
-  if (worker) check(new Set(rows.map(row=>row.repository.toLowerCase()+'#'+row.number)).size===rows.length);
+  check(new Set(rows.map(row=>row.repository.toLowerCase()+'#'+row.number)).size===rows.length);
   return { projectId: id, tasks: rows };
 }
 

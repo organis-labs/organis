@@ -180,7 +180,9 @@ parent relationships during the two reads suppress the entire preview.
 The preview reads up to five pages of 100 Project items, including drafts
 and pull requests. It rejects more than 500 items, 100 distinct issues in
 the selected repositories or 50 blockers per selected issue. Repeated issue
-references on different cards count once toward the issue limit. A repeated
+references on different cards count once toward the issue limit. Two distinct
+issue IDs with the same repository and issue number invalidate both the
+title preview and the worker plan, even if repository casing differs. A repeated
 card, a missing continuation cursor or a changed total within a pass aborts
 the read. The preview reads selected issue details twice in batches of 25.
 It checks private visibility and selected membership before, between and

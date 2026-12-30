@@ -89,6 +89,14 @@ if (query.startsWith('query Membership')) {
     if (mode==='missing-parent') delete data.nodes[0].parent;
     if (mode==='mismatch-parent') data.nodes[1].parent=issue('a','Example/other');
   }
+  if (mode.endsWith('-location')) {
+    data.nodes[1].repository.nameWithOwner='example/DEMO';
+    data.nodes[1].number=1;
+  }
+  if (mode.endsWith('-limit') || mode.endsWith('-overflow')) {
+    const count=mode.endsWith('-limit') ? 50 : 51;
+    data.nodes[0].blockedBy=page(Array.from({length:count},(_,i)=>issue('private-id-'+i,'Example/other')),false);
+  }
   if (mode.startsWith('worker')) {
     assert.ok(!query.includes('title'));
     for (const row of data.nodes) delete row.title;
@@ -529,5 +537,23 @@ test('inconsistent project pages never yield partial output',t=>{
     assert.equal(result.status,1,failure);
     assert.equal(result.stdout,'',failure);
     assert.doesNotMatch(result.stderr,/fixture-token|private-cursor|Synthetic task/);
+  }
+});
+
+test('project details enforce unique issue locations and the blocker limit in both projections', t => {
+  const run = fixture(t, true);
+  for (const prefix of ['preview', 'worker']) {
+    const args = prefix === 'worker' ? [...flags, '--worker-ids'] : flags;
+    const accepted = run(prefix + '-limit', args);
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.equal(JSON.parse(accepted.stdout).tasks[0].hasExternalBlockers, true);
+    assert.doesNotMatch(accepted.stdout, /private-id/);
+    for (const error of ['location', 'overflow']) {
+      const result = run(prefix + '-' + error, args);
+      assert.equal(result.status, 1, prefix + '-' + error);
+      assert.equal(result.stdout, '');
+      assert.equal(JSON.parse(result.stderr).code, 'GITHUB_PREVIEW_UNAVAILABLE');
+      assert.doesNotMatch(result.stderr, /private-id|Synthetic task/);
+    }
   }
 });

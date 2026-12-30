@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { groupWorktrees, indexCoverage } from './worktrees.mjs';
+import { groupWorktrees } from './worktrees.mjs';
 import { RuntimeError } from './contracts.mjs';
 
 const limit = 256 * 1024;
@@ -121,9 +121,6 @@ export async function inspectCheckout(directory,patchPaths) {
     const patch=await capturePatch(checkout.path,patchPaths);
     if (patch.commit!==checkout.commit) throw new RuntimeError('INVALID_ARGUMENT','Checkout changed.');
     checkout.changes=patch.changes;
-  } else if (!checkout.dirty) {
-    const coverage = await indexCoverage(checkout.path);
-    if (coverage !== 'complete') checkout.incompleteIndex = true;
   }
   return checkout;
 }

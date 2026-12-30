@@ -843,8 +843,11 @@ function showTask({ checkout, handoff, comparison, history }) {
     'same-commit': 'The saved commit matches this checkout.',
     unknown: 'No verified commit comparison.'
   };
-  taskStatus.parentElement.toggleAttribute('data-warning', ['different-commit', 'transfer-required'].includes(comparison));
-  taskStatus.textContent = warnings[comparison] + ' Preview only. Saving a task changes local history. No agent started.';
+  const warning = checkout.incompleteIndex
+    ? 'Git cannot confirm all tracked files. Check index flags and submodules before continuing.'
+    : warnings[comparison];
+  taskStatus.parentElement.toggleAttribute('data-warning', Boolean(checkout.incompleteIndex) || ['different-commit', 'transfer-required'].includes(comparison));
+  taskStatus.textContent = warning + ' Preview only. Saving a task changes local history. No agent started.';
   const { current, journal } = handoff;
   if (['v1', 'manual', 'legacy'].includes(current?.state)) {
     field('Task', current.taskId);
@@ -883,6 +886,8 @@ function showTask({ checkout, handoff, comparison, history }) {
     for (const edge of history.edges) field(edge.kind, edge.from + ' → ' + edge.to);
   }
   field('Checkout', checkout.path);
+  field('Working changes', checkout.dirty ? 'Changes detected' :
+    checkout.incompleteIndex || checkout.dirty !== false ? 'Not fully checked' : 'No changes reported by Git');
   field(checkout.detached ? 'Detached HEAD' : checkout.branch, checkout.commit || 'No commits');
   if (journal?.state === 'ok') field('Recent journal', journal.tail);
   taskDetails.hidden = false;

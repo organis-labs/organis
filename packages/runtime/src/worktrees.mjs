@@ -57,10 +57,12 @@ async function inspect(directory) {
   const oid = records.find(line => line.startsWith('# branch.oid '))?.slice(13);
   const head = records.find(line => line.startsWith('# branch.head '))?.slice(14);
   if (!oid || !head || head === '(unknown)') throw new Error();
+  const coverage = await indexCoverage(directory);
   const detached = head === '(detached)';
   return { commonDir, checkout: {
     path: directory, branch: detached ? null : head, detached,
     commit: oid === '(initial)' ? null : oid,
+    ...(coverage === 'complete' ? {} : { incompleteIndex: true }),
     dirty: records.some(line => !line.startsWith('# '))
   } };
 }

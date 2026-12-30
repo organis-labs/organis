@@ -504,6 +504,23 @@ app.whenReady().then(async()=>{
   assert.deepEqual(joined.latest.next,['Test again']);
   assert.equal(joined.latest.verification.result,'not-run');
   console.log('Linked task and realm panels rendered from temporary SQLite through Electron IPC');
+  const git=(...args)=>execFileSync('git',args,{cwd:workspace,env:{...process.env,
+    GIT_CONFIG_GLOBAL:path.join(root,'empty'),GIT_CONFIG_NOSYSTEM:'1'}});
+  writeFileSync(path.join(workspace,'tracked.txt'),'original');
+  git('add','tracked.txt');
+  git('update-index','--assume-unchanged','tracked.txt');
+  writeFileSync(path.join(workspace,'tracked.txt'),'PRIVATE_CHANGE');
+  await win.webContents.executeJavaScript(`(async()=>{
+    const details=document.querySelector('#task-details');
+    const view=document.querySelector('#view-task');
+    if (!details.hidden) view.click();
+    view.click();
+    for(let n=0;n<200 && details.hidden;n++) await new Promise(r=>setTimeout(r,25));
+    if (details.hidden || !document.querySelector('#task-status').textContent.includes('Check index flags') ||
+        !details.textContent.includes('Changes detected') || details.textContent.includes('PRIVATE_CHANGE'))
+      throw new Error('Missing incomplete index warning or unexpected file contents');
+  })()`);
+  console.log('Incomplete Git index and visible changes shown separately');
   win.destroy();
   app.quit();
 }).catch(error=>{console.error(error);app.exit(1);});

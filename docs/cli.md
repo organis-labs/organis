@@ -77,6 +77,7 @@ storage, including the macOS Keychain entry associated with each profile.
 | Command | Purpose |
 | --- | --- |
 | `status [--json]` | Show Organis version, platform and feature availability without contacting Codex. |
+| `project worktrees <directory>...` | Compare trusted Git roots. Each checkout reports visible changes in `dirty`. If `incompleteIndex` is true, Git may hide changes even when `dirty` is false. Inspect index flags and submodules before handoff. |
 | `project list` | List saved projects. |
 | `project add <directory>` | Register an absolute project path on this host. |
 | `project history <registration-id>` | Inspect the checkout, local task links, execution history and handoff evidence. |

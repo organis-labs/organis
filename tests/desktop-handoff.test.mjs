@@ -230,3 +230,14 @@ test('a stalled device refresh clears previous details and stops polling',async 
   t.mock.timers.tick(60000);
   assert.equal(calls,2);
 });
+
+test('desktop separates incomplete Git coverage from visible changes',async ()=>{
+  for (const [dirty,incompleteIndex,label] of [[false,true,'Not fully checked'],
+    [true,true,'Changes detected'],[false,false,'No changes reported by Git']]) {
+    const ui=await renderer(async()=>({...result,checkout:{...result.checkout,dirty,incompleteIndex}}));
+    await ui.select('example');
+    await ui.button.click();
+    assert.equal(ui.status.textContent.includes('Check index flags'),incompleteIndex);
+    assert.ok(ui.details.children.some(item=>item.textContent===label));
+  }
+});

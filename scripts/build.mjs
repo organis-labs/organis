@@ -34,10 +34,20 @@ function run(command, args, options = {}) {
   if (result.status !== 0) throw new Error(`${command} failed (${result.status}): ${result.stderr || result.stdout}`);
   return result.stdout.trim();
 }
-run(process.execPath, [join(root, 'node_modules', 'typescript', 'bin', 'tsc'), '--noEmit']);
+const verifyBoth = verificationOnly && app === 'all';
+if (!verifyBoth) run(process.execPath, [join(root, 'node_modules', 'typescript', 'bin', 'tsc'), '--noEmit']);
 const sourceSha = run('git', ['rev-parse', 'HEAD']);
 if (!/^[a-f0-9]{40}$/.test(sourceSha)) throw new Error('Invalid Git source commit');
 if (process.env.ORGANIS_SOURCE_SHA && process.env.ORGANIS_SOURCE_SHA !== sourceSha) throw new Error('Source SHA mismatch');
+if (verifyBoth) {
+  // Use the CI verifier for independently versioned apps. Leave the legacy
+  // release bridge and its matching-version requirement intact.
+  const result = spawnSync(process.execPath, ['scripts/verify-affected.mjs', JSON.stringify(['cli', 'desktop'])], {
+    stdio: 'inherit', windowsHide: true, env: { ...process.env, ORGANIS_SOURCE_SHA: sourceSha }
+  });
+  if (result.error) throw result.error;
+  process.exit(result.status ?? 1);
+}
 const sourceDirty = run('git', ['status', '--porcelain']).length > 0;
 if (process.env.CI && sourceDirty) throw new Error('CI builds require a clean source checkout');
 for (const path of (app === 'all' ? ['apps/cli/package.json','apps/desktop/package.json'] : [`apps/${app}/package.json`])) {
@@ -107,12 +117,19 @@ if (!verificationOnly && platform === 'darwin' && process.env.ORGANIS_NOTARY_PRO
   process.env.APPLE_KEYCHAIN_PROFILE = process.env.ORGANIS_NOTARY_PROFILE;
 }
 if (verificationOnly) process.env.CSC_IDENTITY_AUTO_DISCOVERY = 'false';
+// Include only the local collection entry and its dependency closure. The
+// packaged main process has no access to workspace node_modules.
+const vaultDir=join(staging,'vault');
+await bundle({entryPoints:[join(root,'packages/vault/src/desktop-collection.mjs')],
+  bundle:true,platform:'node',format:'esm',target:'node24',outfile:join(vaultDir,'collection.mjs')});
+await cp(join(root,'node_modules/jose/LICENSE.md'),join(vaultDir,'jose-LICENSE.md'));
 await buildDesktop({
   projectDir: root,
   publish: 'never',
   dir: verificationOnly,
   config: {
     ...builderConfig,
+    extraResources:[...builderConfig.extraResources,{from:vaultDir,to:'vault'}],
     electronVersion: meta.devDependencies.electron,
     directories: { ...builderConfig.directories, output: desktopOutput },
     forceCodeSigning: !verificationOnly && platform === 'darwin',
@@ -152,6 +169,7 @@ if (!smokeResult.includes('ORGANIS_DESKTOP_EXECUTION_SMOKE_OK')) throw new Error
 if (!smokeResult.includes('ORGANIS_DESKTOP_CODEX_CHECK_SMOKE_OK')) throw new Error('Desktop Codex connection smoke marker missing');
 if (!smokeResult.includes('ORGANIS_DESKTOP_CLAUDE_CHECK_SMOKE_OK')) throw new Error('Desktop Claude connection smoke marker missing');
 if (!smokeResult.includes('ORGANIS_DESKTOP_FEED_IMPORT_SMOKE_OK')) throw new Error('Desktop release feed import smoke marker missing');
+if (!smokeResult.includes('ORGANIS_DESKTOP_VAULT_COLLECTION_OK')) throw new Error('Desktop collection smoke marker missing');
 const unavailableSmokeResult = run(platform === 'linux' ? 'xvfb-run' : executable,
   platform === 'linux' ? ['-a', executable, '--ozone-platform=x11', '--smoke-runtime-unavailable'] : ['--smoke-runtime-unavailable'],
   { env: smokeEnv, timeout: 30000 });
@@ -161,7 +179,7 @@ if (verificationOnly) {
   const evidence = { schemaVersion: 1, kind: 'development-package-verification', sourceSha, sourceDirty,
     app, version: meta.version, target, node: process.versions.node, electron: meta.devDependencies.electron,
     cli: cliExecution ?? null, desktop: includeDesktop ? {
-      rendererIsolation: true, fixtureCompletion: true, fixtureCancellation: true, runtimeUnavailableUI: true,
+      vaultCollection: true, rendererIsolation: true, fixtureCompletion: true, fixtureCancellation: true, runtimeUnavailableUI: true,
       codexConnectionDiagnostic: true, claudeConnectionDiagnostic: true
     } : null,
     releaseSigningVerified: false, installerVerified: false };

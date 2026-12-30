@@ -15,9 +15,25 @@ test('explicit inspection keeps detached worktree state separate from the main c
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8',
     env: { ...process.env, GIT_CONFIG_GLOBAL: join(root, 'empty-config'), GIT_CONFIG_NOSYSTEM: '1' } }).trim();
   for (const dir of [main, other]) git('init', '-q', '-b', 'main', dir);
+  writeFileSync(join(main, 'tracked.txt'), 'initial');
+  git('-C', main, 'add', 'tracked.txt');
   git('-C', main, '-c', 'user.email=test@example.invalid', '-c', 'user.name=Test', 'commit', '--allow-empty', '-qm', 'fixture');
   const commit = git('-C', main, 'rev-parse', 'HEAD');
   git('-C', main, 'worktree', 'add', '-q', '--detach', linked);
+  for (const flag of ['assume-unchanged','skip-worktree']) {
+    git('-C', linked, 'update-index', '--'+flag, 'tracked.txt');
+    writeFileSync(join(linked, 'tracked.txt'), 'hidden change');
+    const observation=JSON.parse(execFileSync(process.execPath, [...cli, main, linked, '--json'],
+      {encoding:'utf8'}));
+    const [primary,secondary]=observation.groups[0].checkouts;
+    assert.equal(primary.incompleteIndex,undefined);
+    assert.equal(secondary.incompleteIndex,true);
+    assert.equal(secondary.dirty,false);
+    assert.equal(secondary.commit,primary.commit);
+    assert.ok(!JSON.stringify(observation).includes('tracked.txt'));
+    writeFileSync(join(linked, 'tracked.txt'), 'initial');
+    git('-C', linked, 'update-index', '--no-'+flag, 'tracked.txt');
+  }
   writeFileSync(join(linked, 'new.txt'), 'untracked');
   const result = JSON.parse(execFileSync(process.execPath, [...cli, main, linked, main, other, root, '--json'],
     { env: { ...process.env, GIT_DIR: join(other, '.git') }, encoding: 'utf8' }));

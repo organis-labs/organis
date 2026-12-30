@@ -169,3 +169,17 @@ test('status failures and recovery preserve the last action error', async () => 
   await ui.refresh();
   assert.equal(error.textContent, 'Claude requires sign-in.');
 });
+
+test('uncertain writes show both versions for inspection without offering another apply',async ()=>{
+  const ui=renderer({status:async()=>({
+    id:'task',attempt:1,revisionLimit:1,phase:'verification-required',
+    canAcknowledgeUncertainWrite:true,applied:false,proposal:{original:'Before',replacement:'After'}
+  })});
+  await setImmediate();
+  assert.match(ui.get('#collaboration-change-heading').textContent,/Compare the saved file/);
+  assert.equal(ui.get('#collaboration-original').textContent,'Before');
+  assert.equal(ui.get('#collaboration-replacement').textContent,'After');
+  for (const field of ['apply','cancel','applied','review']) assert.equal(ui.get('#collaboration-'+field).hidden,true);
+  assert.equal(ui.get('#collaboration-dismiss').hidden,false);
+  assert.equal(ui.get('#collaboration-dismiss').textContent,'I checked the file');
+});

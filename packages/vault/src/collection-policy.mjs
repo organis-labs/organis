@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 
 const policies = new WeakMap();
-const kinds = new Set(['record','attachment']);
+const kinds = new Set(['record','attachment','tombstone']);
 const actions = new Set(['read','send','execute']);
 const hash = parts => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 const validId = value => typeof value === 'string' && value.length > 0 &&
@@ -13,7 +13,7 @@ function requirePolicy(ok) {
 
 // Mint in the trusted local process. No policy, grant or device identity comes
 // from an event, relay response, or renderer. Revocation is terminal for a handle.
-export function collectionPolicy({realmId,logicalProjectId,syncSpace,deviceId,grants={}}) {
+export function collectionPolicy({realmId,logicalProjectId,syncSpace,deviceId,grants={},current=()=>true}) {
   requirePolicy([realmId,logicalProjectId,deviceId].every(validId) &&
     (syncSpace === undefined || validId(syncSpace)) && grants && typeof grants === 'object' && !Array.isArray(grants));
   const rights = new Map();
@@ -23,8 +23,15 @@ export function collectionPolicy({realmId,logicalProjectId,syncSpace,deviceId,gr
   }
   let revoked = false;
   const listeners = new Set();
+  function active() {
+    if (!revoked) {
+      try { if (current()!==true) policy.revoke(); }
+      catch { policy.revoke(); }
+    }
+    return !revoked;
+  }
   const policy = Object.freeze({
-    allows(kind,action) { return !revoked && rights.get(kind)?.has(action) === true; },
+    allows(kind,action) { return active() && rights.get(kind)?.has(action) === true; },
     revoke() {
       if (revoked) return;
       revoked = true;
@@ -35,8 +42,9 @@ export function collectionPolicy({realmId,logicalProjectId,syncSpace,deviceId,gr
     },
   });
   policies.set(policy,{realmId,logicalProjectId,syncSpace,deviceId,
+    active,
     subscribe(fn) {
-      requirePolicy(!revoked);
+      requirePolicy(active());
       listeners.add(fn);
       return () => listeners.delete(fn);
     },
@@ -52,7 +60,7 @@ export function collectionAccess(db,vault,policy) {
   const space = hash(syncSpace === undefined ? ['local',realmId,logicalProjectId] : ['sync',syncSpace]);
   const scope = policies.get(policy);
   if (policy !== undefined) {
-    requirePolicy(scope && scope.realmId === realmId && scope.logicalProjectId === logicalProjectId &&
+    requirePolicy(scope?.active() && scope.realmId === realmId && scope.logicalProjectId === logicalProjectId &&
       scope.syncSpace === syncSpace);
     db.exec('CREATE TABLE IF NOT EXISTS vault_collection_scope (space TEXT PRIMARY KEY, owner TEXT NOT NULL) STRICT');
   }
@@ -64,11 +72,20 @@ export function collectionAccess(db,vault,policy) {
     requirePolicy(saved?.owner === owner);
   };
   check();
+  function requireCurrent() {
+    check();
+    requirePolicy(!scope || scope.active());
+  }
   function allows(kind,action) {
     check();
     return !scope || policy.allows(kind,action);
   }
   return {
+    // Existing bound callers can still observe a blocked queue after revocation.
+    // An old unbound handle must never inspect the newly scoped metadata.
+    deviceId:scope?.deviceId,
+    requireBound:check,
+    requireCurrent,
     allows,
     subscribe:scope?.subscribe,
     require(kind,action) { requirePolicy(allows(kind,action)); },

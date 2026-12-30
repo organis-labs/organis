@@ -1,6 +1,6 @@
 
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { CodexConnection, codexEnvironment, codexFault, resolveCodex, verifyCodexModel } from './codex.mjs';
@@ -19,7 +19,7 @@ const isId = value => typeof value === 'string' && value.length > 0 && value.len
 const policyError = () => codexFault('CODEX_POLICY_UNVERIFIED');
 const protocolError = () => codexFault('CODEX_PROTOCOL_ERROR');
 
-async function run({ executable, model, prompt, fileId, durationMs, projectId, stateDir, profile, fileChange }, { report, signal }) {
+async function run({ executable, model, prompt, fileId, durationMs, projectId, stateDir, profile, fileChange, session }, { report, signal }) {
   const abort = new AbortController();
   const timeout = setTimeout(() => abort.abort(codexFault('CODEX_RUN_TIMEOUT')), durationMs);
   let connection;
@@ -101,22 +101,44 @@ async function run({ executable, model, prompt, fileId, durationMs, projectId, s
     if (await hasConfiguredServers()) throw codexFault('CODEX_MCP_UNSUPPORTED');
     await verifyCodexModel(connection, model);
     await verifyRegistration();
-    const thread = await connection.request('thread/start', {
-      cwd, ephemeral: true, sandbox: 'read-only', approvalPolicy: 'never', approvalsReviewer: 'user',
+    const previous=session?.previous;
+    const checkAccount=(account,runId)=>{
+      if (account?.type!=='chatgpt' || !isId(account.email)) throw policyError();
+      return createHash('sha256').update(JSON.stringify([runId,account.email])).digest('hex');
+    };
+    const accountCheck=session && checkAccount(account.account,session.runId);
+    if (previous) {
+      if (checkAccount(account.account,session.resumeRun)!==previous.accountCheck) throw policyError();
+      const {thread:stored}=await connection.request('thread/read',{threadId:previous.threadId,includeTurns:false});
+      if (stored?.id!==previous.threadId || stored.ephemeral!==false || stored.modelProvider!=='openai' ||
+          !matchesWorkspace(stored.cwd) || stored.status?.type!=='notLoaded') throw policyError();
+    }
+    const thread = await connection.request(previous?'thread/resume':'thread/start', {
+      cwd, ...(previous ? {threadId:previous.threadId} : {ephemeral:!session}), sandbox: 'read-only', approvalPolicy: 'never', approvalsReviewer: 'user',
       modelProvider: 'openai', ...(model === undefined ? {} : { model })
     });
-    if (!isId(thread?.thread?.id) || thread.thread.ephemeral !== true || !matchesWorkspace(thread.cwd)
+    if (!isId(thread?.thread?.id) || thread.thread.ephemeral !== !session || !matchesWorkspace(thread.cwd)
         || thread.sandbox?.type !== 'readOnly' || thread.sandbox.networkAccess !== false
         || thread.approvalPolicy !== 'never' || thread.approvalsReviewer !== 'user'
         || thread.modelProvider !== 'openai') throw policyError();
     if (model !== undefined && thread.model !== model) throw codexFault('CODEX_MODEL_UNAVAILABLE');
     threadId = thread.thread.id;
+    if (session && (!matchesWorkspace(thread.thread.cwd) || thread.thread.modelProvider!=='openai' ||
+        thread.thread.status?.type!=='idle')) throw policyError();
+    if (previous) {
+      const last=thread.thread.turns?.at(-1);
+      if (threadId!==previous.threadId || last?.id!==previous.turnId || last.status!=='completed') throw policyError();
+    }
     if (await hasConfiguredServers().catch(() => true)) {
       markUncertain();
       throw policyError();
     }
 
     abort.signal.throwIfAborted();
+    if (session) {
+      const live=await connection.request('account/read',{refreshToken:false});
+      if (checkAccount(live?.account,session.runId)!==accountCheck) throw policyError();
+    }
     await verifyRegistration();
     abort.signal.throwIfAborted();
     mayHaveStartedTurn = true;
@@ -128,8 +150,9 @@ async function run({ executable, model, prompt, fileId, durationMs, projectId, s
     turnId = started.turn.id;
     clearTimeout(cancelBeforeTurnId);
     intake = createCodexApprovalIntake({ version, connectionId: threadId, threadId, turnId });
-    if (!await report({ type: 'turn', threadId, turnId, version })) throw protocolError();
+    if (!await report({ type: 'turn', threadId, turnId, version, accountCheck })) throw protocolError();
     turnReported = true;
+    process.on('message', steer);
     for (const message of pending) onMessage(message);
     pending.length = 0;
     const event = await waitForTurn();
@@ -168,6 +191,7 @@ async function run({ executable, model, prompt, fileId, durationMs, projectId, s
     clearTimeout(timeout);
     clearTimeout(cancelBeforeTurnId);
     signal.removeEventListener('abort', cancel);
+    process.off('message', steer);
     process.off('message', denyApproval);
     intake?.close();
     try {
@@ -201,6 +225,7 @@ async function run({ executable, model, prompt, fileId, durationMs, projectId, s
     try {
       const registration = await registry.codexTarget(projectId);
       if (registration.fileId !== fileId || !matchesWorkspace(registration.workspace)) throw policyError();
+      if (session) registry.checkLocalSession(projectId,session.binding,threadId ?? session.previous?.threadId);
       verifyWorkspace();
     } catch {
       throw policyError();
@@ -271,6 +296,21 @@ async function run({ executable, model, prompt, fileId, durationMs, projectId, s
         answer = item.text.slice(0, 32768);
       }
     }
+  }
+
+  async function steer(message) {
+    if (message?.type !== 'steer' || message.turnId !== turnId || !turnReported ||
+        fileChange || approval || signal.aborted || abort.signal.aborted || turnFinished || unexpectedTool) return;
+    try {
+      await verifyRegistration();
+      if (approval || signal.aborted || abort.signal.aborted || turnFinished || unexpectedTool) return;
+      const reply = await connection.request('turn/steer', {
+        threadId, expectedTurnId: turnId, input: [{ type: 'text', text: message.text, text_elements: [] }]
+      });
+      if (reply?.turnId === turnId) {
+        await report({ type: 'steer-accepted', turnId, steerId: message.steerId });
+      }
+    } catch { /* Transport failure does not establish whether input was applied. */ }
   }
 
   function denyApproval(message) {

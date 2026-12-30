@@ -28,7 +28,7 @@ async function snapshot(policy, ref) {
   const {realmId, logicalProjectId, epoch, writer, devices, recovery} = policy;
   const {recordId, kind} = ref;
   check(Number.isSafeInteger(epoch) && epoch > 0 && epoch === ref.epoch);
-  check(kind === 'record' || kind === 'attachment');
+  check(kind === 'record' || kind === 'attachment' || (policy.syncSpace && kind === 'tombstone'));
   check(Array.isArray(devices) && devices.length > 0 && devices.length <= 32);
   const recipients = [...devices, recovery];
   const context = [typ, id(realmId), id(logicalProjectId), epoch, id(recordId), kind];
@@ -92,15 +92,40 @@ export async function createVault(initial, {authorizeHistory} = {}) {
   let active = await pin(initial);
   let rotating = false;
   let generation = Symbol();
+  const listeners = new Set();
+  async function openCurrent(started, policy, ref, envelope, privateKey) {
+    check(!rotating && started === generation);
+    const bytes = await open(policy, ref, envelope, privateKey);
+    if (started !== generation) {
+      bytes.fill(0);
+      throw new Error('Vault policy changed; retry');
+    }
+    return bytes;
+  }
   return Object.freeze({
     syncSpace: active.syncSpace,
     realmId: active.realmId,
     logicalProjectId: active.logicalProjectId,
+    guardGeneration() {
+      check(!rotating);
+      const started = generation;
+      return () => {
+        if (started !== generation) throw new Error('Vault policy changed; retry');
+      };
+    },
+    onRotation(listener) {
+      check(!rotating && typeof listener === 'function');
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     async rotate(policy) {
       check(!rotating);
       rotating = true;
       generation = Symbol();
       try {
+        for (const listener of [...listeners]) {
+          try { listener(); } catch { /* One view must not prevent other views from locking. */ }
+        }
         const next = await pin(policy);
         check(next.syncSpace === active.syncSpace && next.realmId === active.realmId && next.logicalProjectId === active.logicalProjectId
           && next.epoch === active.epoch + 1);
@@ -135,16 +160,16 @@ export async function createVault(initial, {authorizeHistory} = {}) {
           policy.logicalProjectId === active.logicalProjectId && policy.epoch === ref.epoch);
         privateKey = grant.privateKey;
       }
-      check(started === generation);
-      const bytes = await open(policy, ref, envelope, privateKey);
-      if (started !== generation) {
-        bytes.fill(0);
-        throw new Error('Vault policy changed; retry');
-      }
-      return bytes;
+      return openCurrent(started, policy, ref, envelope, privateKey);
     },
     open(ref, envelope, privateKey) {
-      return open(active, ref, envelope, privateKey);
+      return openCurrent(generation, active, ref, envelope, privateKey);
     },
   });
 }
+
+
+// Explicit opt-in exports. Importing these never opens storage or a transport.
+export {recoveryAuthority,recoveryClient,witnessedRecoveryClient} from './recovery-authority.mjs';
+export {syncStore,backupReader} from './sync.mjs';
+export {collectionPolicy} from './collection-policy.mjs';

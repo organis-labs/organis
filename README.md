@@ -26,6 +26,10 @@ npm run build
 npm run verify:platform
 ```
 
+Run `node scripts/cutover-drill.mjs` to [rehearse a writer switch and
+rollback](docs/cutover-parity.md#offline-rehearsal) using synthetic data.
+This exercise requires only Node and the source checkout.
+
 The shared execution and collaboration contracts are checked with TypeScript.
 `npm test` and the native packaging script both require the type check to pass.
 
@@ -60,6 +64,11 @@ macOS arm64 and Linux x64 runners without maintainer secrets or personal hosts.
 Its result is package/runtime verification, not release-installation acceptance.
 All three OS jobs retain their required check names and run tests; packaging runs
 only for selected apps. Independent outputs use `dist/verify-<app>-<target>/`.
+
+To verify both apps without Nx, run `node scripts/build.mjs --verify-only --app all`.
+The same CI verifier runs the CLI and desktop separately against one Git commit,
+using each app's own version. Check the exit status before using the reports.
+A failed check stops the sequence and may leave older output directories.
 
 ## Independent releases and existing installations
 
@@ -109,6 +118,13 @@ keep independent Codex profiles. On Windows, use the native `codex.exe`.
 If Codex is missing from the desktop app's PATH, choose the executable explicitly.
 See the [read-only preview](docs/specs/codex-read-only.md) for scope and setup.
 
+In **Connect Codex**, select **Check account usage** to request the current
+account windows from the desktop profile. The snapshot shows the percentage
+used and the local reset time when available. A normal connection check skips
+this request. Unsupported or stale results show as unavailable. The snapshot
+does not provide a model price or a daily token budget, change the selected
+model, or authorize a worker.
+
 Use `organis agent claude terminal` or **Connect Claude → Show terminal commands**
 to set up the CLI or desktop Claude Code profile. Run the printed commands in
 PowerShell on Windows or Terminal on macOS. Sign in through Claude Code's
@@ -123,15 +139,17 @@ and a build that supports `--safe-mode` for the sample commands.
 
 This optional command contacts github.com through a trusted, authenticated
 `gh` executable on PATH. Use an account with read access to the selected
-private user Project and its issues. Do not pass a token to Organis.
+private user or organization Project and its issues. Do not pass a token to Organis.
 
 ```sh
 organis project github example 12 example/demo example/docs --read-github --json
+organis project github example-org 12 example-org/demo --read-github --organization --json
 ```
 
-The arguments select a user login, Project number and one or more exact
-repository names. The network opt-in is required on each invocation.
-Organization Projects, public Projects, wildcard repository matches and
+The login selects a user by default. Pass `--organization` for an organization.
+Every membership check uses the selected owner type without trying the other
+type on failure. Supply a Project number, one or more exact repository names
+and the network opt-in on each invocation. Public Projects, wildcard matches and
 automatic background refresh are unsupported.
 
 The initial query reads membership metadata, including issue IDs and
@@ -142,11 +160,36 @@ Each unique issue gets a stable `github.com:issue:<node-id>` task ID.
 other references without revealing their identifiers. No task is created,
 executed or marked ready. Treat returned titles as untrusted text.
 
-The preview rejects more than 100 Project items or 50 blockers per selected
-issue. It checks private visibility and selected membership again before
-printing. An access error, redacted item, incomplete page or failed
-recheck suppresses all task output. This is a point-in-time view of what
-GitHub returns. Organis keeps no local task cache. Access revocation cannot
+For a worker plan, add `--worker-ids`. The command omits issue titles
+from the GitHub query and maps both tasks and their in-scope prerequisites
+to stable IDs accepted by the budget and claim APIs. Repository, issue
+number, state and external blocker indicators remain in the response.
+The preview stays private. Worker scheduling requires a fresh read through
+`githubWorkerController` with a fixed repository selection. See
+[worker assignment](docs/worker-assignment.md) before binding local scopes.
+
+To include the visible issue hierarchy, add `--hierarchy` with or without
+`--worker-ids`. Each task lists its in-scope `parentTaskId` or null.
+`hasExternalParent` flags a visible parent outside the selection without
+printing its ID. Null can also mean no parent is visible to the caller.
+The planner reports direct `childTaskIds` within the selection. These are
+groupings, not prerequisites. A parent can wait for a child when the parent
+explicitly lists it in `blockedBy`. Missing fields, cycles or changed visible
+parent relationships during the two reads suppress the entire preview.
+
+The preview reads up to five pages of 100 Project items, including drafts
+and pull requests. It rejects more than 500 items, 100 distinct issues in
+the selected repositories or 50 blockers per selected issue. Repeated issue
+references on different cards count once toward the issue limit. Two distinct
+issue IDs with the same repository and issue number invalidate both the
+title preview and the worker plan, even if repository casing differs. A repeated
+card, a missing continuation cursor or a changed total within a pass aborts
+the read. The preview reads selected issue details twice in batches of 25.
+It checks private visibility and selected membership before, between and
+after those reads. If the projected tasks differ, it discards both results.
+An access error, redacted item, incomplete page or failed recheck
+suppresses all task output. These reads cannot guarantee an atomic snapshot.
+Organis keeps no local task cache. Access revocation cannot
 erase previously printed output, terminal history or redirected files.
 
 ### Personal device inventory
@@ -223,7 +266,14 @@ an explicit global guide and all relevant area roots. It uses Git metadata to
 select the nearest configured ancestor of the common Git directory, even for
 a linked checkout elsewhere. It lists the global guide, area AGENTS.md, checkout
 AGENTS.md and CLAUDE.md, then optional ancestor module guides in order. Missing
-required files, symbolic link guides and conflicting areas fail the preview.
+required files, symbolic links, hard-linked guides, invalid or conflicting area
+directories and two scopes pointing to the same file fail the preview.
+Separate files with identical contents retain their own scopes.
+Add `--diagnose` to list each layer, including optional module files that
+are absent. Check `complete` in the returned report. Missing required files,
+inaccessible paths, unsafe entries or two scopes using the same file leave
+`guides` empty. An unresolved area boundary suppresses all file paths.
+The report checks structure only and cannot detect contradictory instructions.
 Only paths and scope labels are returned. No policy text is executed or used
 to grant access.
 
@@ -245,6 +295,35 @@ the checkout in **Settings**, select it under **Project**, then choose
 and hide and reopen the preview to check the transfer warning. Switch projects
 to clear the notes. Projects with extra path rules cannot be previewed.
 Viewing a task never sends its contents to an agent or resumes a session.
+
+To branch from a specific handoff, open **View local task**, select the
+record under **Saved decisions** and check its event ID and unresolved items.
+Expand **Start a separate task from this record**, enter a title and choose
+**Create local task**. Reopen the list to inspect the new task. Its verification
+starts at `not-run`. This only writes local task history. It does not restore
+files, change Git branches, copy a session or start an agent. If the source
+task changes during review, select its evidence again before saving.
+
+To combine two handoffs, select **Use this record in a new combined task**
+under each of two different tasks. Review both event IDs, enter the title,
+decision, reason and next step, then choose **Save combined task**. The saved
+commit and patch must match each other. This compares historical records,
+not the current files. The new task retains both origins and all outstanding
+items. Recheck the code before continuing.
+
+In **View folder history**, select a reference task and open **Trace forks
+and merges**. Expand a numbered row to see which events it used and whether
+either source has changed. Selecting a different task closes the trace.
+
+Use `organis project lineage <registration-id> <task-id>` to trace a local
+handoff back through recorded forks and merges. Each parent points to the
+exact event selected when the child was created. If `isLatest` is false,
+compare that event with the parent's latest event using
+`organis project evidence <registration-id> <task-id> <event-id>` before
+deciding which revision to use. The report lists each task once, even when
+two branches selected different events from the same task. It omits note
+bodies and session identifiers. Manual task links do not establish event
+ancestry. A missing handoff or more than 1024 tasks stops the lookup.
 
 The registry stores canonical paths and metadata in `projects.sqlite` under
 `~/.organis/runtime`, separately from the fixture run database so the CLI and

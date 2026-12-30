@@ -1,12 +1,15 @@
 
+import {writeFileSync} from 'node:fs';
+import {spawn} from 'node:child_process';
 import { createInterface } from 'node:readline';
 
 const [scenario, operation] = process.argv.slice(2);
 if (operation === '--version') {
-  console.log(scenario.startsWith('model-') ? 'codex-cli 0.171.0' : 'codex-cli 0.164.0');
+  console.log((scenario.startsWith('model-') || scenario.startsWith('resume-') || scenario==='keep')
+    ? 'codex-cli 0.172.0' : 'codex-cli 0.164.0');
 } else {
   const threadId = 'fixture-thread';
-  const turnId = 'fixture-turn';
+  const turnId = scenario.startsWith('resume-') ? 'next-turn' : 'fixture-turn';
   const send = message => process.stdout.write(JSON.stringify(message) + '\n');
   const notify = (method, params) => send({ method, params });
   const done = status => notify('turn/completed', { threadId, turn: { id: turnId, status } });
@@ -37,7 +40,7 @@ if (operation === '--version') {
     const reply = result => send({ id, result });
     switch (method) {
       case 'initialize': reply({ userAgent: 'fixture' }); break;
-      case 'account/read': reply({ account: { type: 'chatgpt', email: 'private-email-marker' } }); break;
+      case 'account/read': reply({ account: { type: 'chatgpt', email: scenario==='resume-account'?'changed':'private-email-marker' } }); break;
       case 'windowsSandbox/readiness': reply({ status: scenario === 'no-sandbox' ? 'notConfigured' : 'ready' }); break;
       case 'configRequirements/read': reply({ requirements: scenario === 'managed-tool'
         ? { featureRequirements: { shell_tool: true } } : null }); break;
@@ -51,18 +54,48 @@ if (operation === '--version') {
         reply({ config: mcp ? { mcp_servers: { fixture: { command: 'never-start-this' } } } : {} });
         break;
       }
+      case 'thread/read':
+        if (params.threadId!==threadId || params.includeTurns!==false) process.exit(81);
+        reply({thread:{id:threadId,ephemeral:false,cwd:process.cwd(),modelProvider:'openai',status:{type:'notLoaded'}}});
+        break;
+      case 'thread/resume':
       case 'thread/start':
+        if (scenario.startsWith('resume-') && (method!=='thread/resume' || params.threadId!==threadId)) process.exit(82);
+        if (scenario==='keep' && params.ephemeral!==false) process.exit(83);
         if (params.cwd !== process.cwd() || params.sandbox !== 'read-only'
             || params.approvalPolicy !== 'never' || scenario === 'mcp' || scenario === 'managed-tool') process.exit(89);
         if (scenario === 'model-missing' || (scenario === 'model-selected' && params.model !== 'fixture-model')) process.exit(95);
         openedThread = true;
-        reply({ thread: { id: threadId, ephemeral: true }, cwd: process.cwd(), modelProvider: 'openai',
+        reply({ thread: { id: threadId, ephemeral: params.ephemeral ?? false, cwd:process.cwd(),
+          status:{type:'idle'},modelProvider:'openai',
+          turns:method==='thread/resume'?[{id:scenario==='resume-stale'?'changed':'fixture-turn',status:'completed'}]:[] }, cwd: process.cwd(), modelProvider: 'openai',
           sandbox: { type: scenario === 'policy' ? 'workspaceWrite' : 'readOnly', networkAccess: false },
           approvalPolicy: 'never', approvalsReviewer: 'user', model: params.model });
         break;
       case 'turn/start':
+        if (scenario==='memory-tree') {
+          // A variable provider subtree. Both children stop on IPC disconnect.
+          for (let i=0;i<2;i++) {
+            const child=spawn(process.execPath,['-e',"process.on('disconnect',()=>process.exit(0));process.on('message',()=>{});process.send('ready');"],
+              {stdio:['ignore','ignore','ignore','ipc'],windowsHide:true});
+            child.once('message',message=>{
+              if (message==='ready') writeFileSync('.rss-ready-'+i,String(child.pid));
+            });
+            input.once('close',()=>child.disconnect());
+          }
+        }
         if (['policy', 'mcp-appeared'].includes(scenario) || params.threadId !== threadId || params.sandboxPolicy) process.exit(90);
-        if (scenario === 'complete' || scenario === 'model-selected') {
+        if (scenario === 'continuity') {
+          // Synthetic reviewer receives only the result selected for sharing.
+          const report=JSON.parse(params.input[0].text);
+          const {start,cursor,total}=report;
+          if (Object.keys(report).sort().join(',')!=='cursor,start,total' || start!==5 ||
+              cursor!==10 || total!==cursor*(cursor+1)/2) process.exit(94);
+          notify('item/completed',{threadId,turnId,item:{type:'agentMessage',
+            text:'Verified sum through '+cursor+': '+total}});
+          done('completed');
+        }
+        if (scenario === 'complete' || scenario === 'model-selected' || scenario==='keep' || scenario.startsWith('resume-')) {
           // App-server notifications may arrive before the corresponding RPC reply.
           notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', text: 'SYNTHETIC_ANSWER' } });
           done('completed');
@@ -85,6 +118,16 @@ if (operation === '--version') {
         if (scenario === 'unexpected-request') setTimeout(() => send({
           id: 'unexpected', method: 'mcpServer/elicitation/request', params: { threadId, turnId }
         }), 100);
+        break;
+      case 'turn/steer':
+        if (params.threadId!==threadId || params.expectedTurnId!==turnId ||
+            params.input?.length!==1 || params.input[0].type!=='text' ||
+            params.input[0].text!=='합성 추가 지시') process.exit(94);
+        reply({turnId:scenario==='steer-mismatch'?'stale':turnId});
+        if (scenario==='steer-complete') {
+          notify('item/completed', {threadId,turnId,item:{type:'agentMessage',text:'SYNTHETIC_STEER_RESULT'}});
+          done('completed');
+        }
         break;
       case 'turn/interrupt':
         if (params.threadId !== threadId || params.turnId !== turnId) process.exit(91);

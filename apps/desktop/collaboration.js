@@ -125,8 +125,10 @@
       : '');
     write(field('current'), assigning ? task.original : '');
 
+    const acknowledge = phase === 'verification-required' && task.canAcknowledgeUncertainWrite;
     show('change', Boolean(proposal));
-    write(field('change-heading'), applied ? 'Applied change' : 'Review the proposed replacement');
+    write(field('change-heading'), acknowledge ? 'Compare the saved file with these versions'
+      : applied ? 'Applied change' : 'Review the proposed replacement');
     show('review-scope', phase === 'ready-to-review');
     show('review-criteria', phase === 'ready-to-review');
     write(field('review-criteria'), phase === 'ready-to-review' ? plan?.criteria.map(item => `• ${item}`).join('\n') : '');
@@ -165,7 +167,6 @@
     field('record-test').disabled = Boolean(pending || cancelling);
     show('cancel', running && phase !== 'cancelling' && phase !== 'verification-required');
     field('cancel').disabled = cancelling;
-    const acknowledge = phase === 'verification-required' && task.canAcknowledgeUncertainWrite;
     show('dismiss', phase === 'verification-required' ? acknowledge : terminal.has(phase));
     write(field('dismiss'), acknowledge ? 'I checked the file' : 'Close task');
     field('dismiss').disabled = Boolean(pending || cancelling);

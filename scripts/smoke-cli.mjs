@@ -31,12 +31,21 @@ export async function smokeCLI(executable, entry, { earlyInterrupt = false } = {
     if (connection.error || connection.status !== 1 || connection.stderr !== '') throw new Error('CLI connection diagnostic failed');
     const diagnostic = JSON.parse(connection.stdout);
     if (diagnostic.code !== 'CODEX_EXECUTABLE_INVALID' || diagnostic.capabilities.taskExecution !== false) throw new Error('CLI hid a missing Codex installation');
-    const project = args => {
+    const project = (args,input) => {
       const result = spawnSync(executable, [entry, 'project', ...args, '--state-dir', join(root, 'state'), '--json'],
-        { env, encoding: 'utf8', timeout: 10000, windowsHide: true });
+        { env, input, encoding: 'utf8', timeout: 10000, windowsHide: true });
       if (result.error || result.status !== 0) throw new Error(`CLI project smoke failed: ${result.error?.message ?? result.stderr}`);
       return JSON.parse(result.stdout);
     };
+    const tasks=[{taskId:'prepare'},{taskId:'verify'}];
+    const previewPlan=project(['plan'],JSON.stringify({
+      snapshot:{tasks,edges:[{from:'prepare',to:'verify',kind:'predecessor'}]},
+      specs:tasks.map(({taskId})=>({taskId,stage:'execute',state:'pending',attempts:0,reads:[],writes:[]})),
+      options:{slots:2}
+    }));
+    if (previewPlan.ready.length!==1 || previewPlan.ready[0]!=='prepare') {
+      throw new Error('Packaged CLI ignored a predecessor');
+    }
     const { project: { id: projectId } } = project(['add', workspace]);
     project(['set-path', projectId, workspace, '--access', 'deny']);
     const preview = project(['show', projectId]);

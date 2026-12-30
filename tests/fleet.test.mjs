@@ -94,7 +94,7 @@ test('retirement persists across restarts and never revives old observers or tas
   assert.throws(()=>a.pair('node'));
   assert.deepEqual(a.reregister('node'),{deviceId:'node',generation:2});
   assert.throws(()=>a.reregister('node'));
-  a.pair('node');
+  a.pair('node',2);
   assert.throws(()=>handle.report({...sample,sequence:2}),{code:'SCOPE_DENIED'});
   assert.throws(()=>a.recordTask({...job,state:'running'}));
   const view = a.snapshot();
@@ -133,4 +133,66 @@ test('controller snapshot joins child jobs and pending approvals without exposin
     assert.throws(()=>isolated.observer('other'));
     assert.throws(()=>isolated.recordTask(child));
   }
+});
+
+test('a delayed controller action cannot modify a replacement generation with the same ID and label',t=>{
+  const {api,db,read}=setup(t);
+  const old=fleet(db,settings);
+  api.pair('node');
+  api.retire('node');
+  api.reregister('node');
+  for (const generation of [undefined,1,3,'2',null,2.5]) {
+    assert.throws(()=>old.pair('node',generation));
+    assert.throws(()=>old.rename('node','outdated',generation));
+    assert.throws(()=>old.retire('node',generation));
+  }
+  assert.equal(read().status,'registered');
+  assert.equal(read().label,'Demo');
+  api.pair('node',2);
+  const live=api.observer('node',2);
+  live.report(sample);
+  for (const generation of [undefined,1,3,'2',null]) {
+    assert.throws(()=>old.observer('node',generation));
+    assert.throws(()=>old.recordTask({deviceId:'node',taskId:'stale',state:'queued'},generation));
+  }
+  live.report({...sample,sequence:2});
+  assert.equal(read().status,'ready');
+  assert.deepEqual(api.snapshot().tasks,[]);
+  api.recordTask({deviceId:'node',taskId:'current',state:'queued'},2);
+  api.rename('node','new',2);
+  api.retire('node',2);
+  assert.throws(()=>old.reregister('node'));
+  assert.throws(()=>old.reregister('node',1));
+  assert.equal(read().status,'retired');
+  assert.equal(api.reregister('node',2).generation,3);
+  assert.equal(read().label,'new');
+});
+
+test('task reports keep their original time and cannot inherit readiness from a replacement',t=>{
+  const {api,tick,db}=setup(t);
+  api.pair('node');
+  const task={deviceId:'node',taskId:'original'};
+  for (const state of ['queued','running','awaiting_approval']) api.recordTask({...task,state});
+  const read=()=>api.snapshot().tasks[0];
+  assert.equal(read().deviceStatus,'unobserved');
+  const source=api.observer('node');
+  source.report(sample);
+  assert.equal(read().deviceStatus,'ready');
+  tick(110);
+  assert.equal(read().deviceStatus,'stale');
+  source.report({...sample,sequence:2,connected:false});
+  assert.equal(read().deviceStatus,'disconnected');
+  api.retire('node');
+  assert.equal(read().deviceStatus,'retired');
+  api.reregister('node');
+  api.pair('node',2);
+  api.observer('node',2).report(sample);
+  api.recordTask({deviceId:'node',taskId:'current',state:'queued'},2);
+  const reopened=fleet(db,{...settings,now:()=>110});
+  const [old,current]=reopened.snapshot().tasks;
+  assert.equal(old.deviceStatus,'previous-enrollment');
+  assert.equal(old.state,'awaiting_approval');
+  assert.equal(old.updatedAt,100);
+  assert.equal(current.deviceStatus,'ready');
+  assert.equal(current.updatedAt,110);
 });

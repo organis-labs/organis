@@ -1,6 +1,15 @@
 // @ts-check
 const { contextBridge, ipcRenderer } = require('electron');
 
+contextBridge.exposeInMainWorld('organisCollection', Object.freeze({
+  status: () => ipcRenderer.invoke('collection:status'),
+  stop: () => ipcRenderer.invoke('collection:stop'),
+  /** @param {() => void} listener */
+  onChange: listener => {
+    if (typeof listener === 'function') ipcRenderer.on('collection:changed', () => listener());
+  }
+}));
+
 contextBridge.exposeInMainWorld('organisAgents', Object.freeze({
   /** @param {'codex' | 'claude'} agent @param {string} model */
   setModel: (agent, model) => ipcRenderer.invoke('agents:setModel', agent, model),
@@ -8,6 +17,7 @@ contextBridge.exposeInMainWorld('organisAgents', Object.freeze({
   chooseClaude: () => ipcRenderer.invoke('agents:chooseClaude'),
   checkClaude: () => ipcRenderer.invoke('agents:checkClaude'),
   claudeTerminal: () => ipcRenderer.invoke('agents:claudeTerminal'),
+  codexUsage: () => ipcRenderer.invoke('agents:codexUsage'),
   checkCodex: () => ipcRenderer.invoke('agents:checkCodex'),
   loginCodex: () => ipcRenderer.invoke('agents:loginCodex'),
   cancelLogin: () => ipcRenderer.invoke('agents:cancelLogin')
@@ -71,11 +81,70 @@ contextBridge.exposeInMainWorld('organisInventory', Object.freeze({
 }));
 
 contextBridge.exposeInMainWorld('organisProjects', Object.freeze({
+  /** @param {()=>void} callback */
+  onConceal: callback => { ipcRenderer.on('projects:conceal',()=>callback()); },
   list: () => ipcRenderer.invoke('projects:list'),
+  /** @param {string} id
+   * @param {string} query */
+  sessions: (id,query) => ipcRenderer.invoke('projects:sessions',{id,query}),
+  /** @param {string} id */
+  sessionStamp: id => ipcRenderer.invoke('projects:sessionStamp',id),
+  /** @param {string} id */
+  recallStamp: id => ipcRenderer.invoke('projects:recallStamp',id),
+  /** @param {string} id
+   * @param {string} taskId
+   * @param {string} stamp */
+  lineage: (id,taskId,stamp) => ipcRenderer.invoke('projects:lineage',{id,taskId,stamp}),
+  /** @param {string} id
+   * @param {string} taskId
+   * @param {string} host
+   * @param {string} provider
+   * @param {string} stamp */
+  resumeCheck: (id,taskId,host,provider,stamp) =>
+    ipcRenderer.invoke('projects:resumeCheck',{id,taskId,host,provider,stamp}),
+  /** @param {string} id
+   * @param {string} taskId
+   * @param {string} query
+   * @param {string} stamp
+   * @param {{taskId:string,eventId:string}} [open]
+   * @param {string[]} [dismissed]
+   * @param {number} [candidatePage] */
+  recall: (id,taskId,query,stamp,open,dismissed,candidatePage) => ipcRenderer.invoke('projects:recall',{id,taskId,query,stamp,open,dismissed,candidatePage}),
+  /** @param {string} id */
+  alerts: id => ipcRenderer.invoke('projects:alerts', id),
+  /** @param {string} id
+   * @param {string} ticket */
+  openAlert: (id,ticket) => ipcRenderer.invoke('projects:openAlert', {id,ticket}),
   /** @param {string} id */
   devices: id => ipcRenderer.invoke('projects:devices', id),
   /** @param {string} id */
   task: id => ipcRenderer.invoke('projects:task', id),
+  /** @param {{id:string, checkoutId:string, requestId:string, title:string,
+   * reviews:Array<{taskId:string,eventId:string,latestEventId:string}>,
+   * decision:string, rationale:string, next:string}} request */
+  mergeDecisions: request => ipcRenderer.invoke('projects:mergeDecisions',request),
+  /** @param {{id:string, checkoutId:string, taskId:string, eventId:string,
+   * latestEventId:string, requestId:string, title:string}} request */
+  forkDecision: request => ipcRenderer.invoke('projects:forkDecision',request),
+  /** @param {string} id
+   * @param {string} checkoutId
+   * @param {string} taskId
+   * @param {string} eventId */
+  decisionEvidence: (id,checkoutId,taskId,eventId) =>
+    ipcRenderer.invoke('projects:decisionEvidence',{id,checkoutId,taskId,eventId}),
+  /** @param {string} id
+   * @param {string} folder
+   * @param {string} taskId
+   * @param {string} eventId
+   * @param {string} stamp */
+  folderEvidence: (id,folder,taskId,eventId,stamp) =>
+    ipcRenderer.invoke('projects:folderEvidence', {id,folder,taskId,eventId,stamp}),
+  /** @param {string} id
+   * @param {string} folder */
+  folderStamp: (id,folder) => ipcRenderer.invoke('projects:folderStamp', {id,folder}),
+  /** @param {string} id
+   * @param {string} folder */
+  brief: (id,folder) => ipcRenderer.invoke('projects:brief', {id,folder}),
   /** @param {string} id */
   preview: id => ipcRenderer.invoke('projects:preview', id),
   /** @param {{kind: 'project' | 'file' | 'directory', projectId: string}} input */

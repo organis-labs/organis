@@ -28,7 +28,10 @@ Settings. The room and participant IDs persist in the local desktop profile.
    file changed after it was picked, start over with the current version.
 4. Compare the versions and open the native approval dialog. **Apply change**
    writes only the reviewed file. Cancellation or expiry invalidates the approval.
-   Approval expires ten minutes after the replacement is ready.
+   Approval expires ten minutes after the replacement is ready. The host
+   checks wall time and elapsed process time before opening confirmation
+   and again after resolving the workspace. An observed backwards clock
+   change also invalidates the proposal. Request a fresh proposal to retry.
 5. Record any tests actually run against the applied file. Enter the command,
    runner, exit code and result. Organis binds the record to the applied file's
    SHA-256 revision. User-reported evidence and the Claude verdict are displayed

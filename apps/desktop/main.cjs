@@ -48,6 +48,7 @@ function trustedSender(event) {
     && event.senderFrame === mainWindow.webContents.mainFrame
     && event.senderFrame.url === documentURL;
 }
+const collection=require('./collection-session.cjs').collectionSession({ipcMain,trustedSender});
 function createWindow() {
   const window = new BrowserWindow({
     width: 1000, height: 720, minWidth: 640, minHeight: 480,
@@ -57,13 +58,14 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs') }
   });
   mainWindow = window;
-  window.on('closed', () => execution?.cancelWindowActions());
+  window.on('closed', () => { collection.stop(window); execution?.cancelWindowActions(); });
   window.webContents.on('did-start-navigation', ({ isSameDocument, isMainFrame }) => {
-    if (isMainFrame && !isSameDocument && window.webContents.getURL() === documentURL) execution?.cancelWindowActions();
+    if (isMainFrame && !isSameDocument && window.webContents.getURL() === documentURL) { collection.stop(window); execution?.cancelWindowActions(); }
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.on('render-process-gone', () => {
+    collection.stop(window);
     execution?.cancelWindowActions();
     if (smoke) app.exit(1);
   });
@@ -82,6 +84,15 @@ function createWindow() {
             await new Promise(resolve => setTimeout(resolve, 50));
           }
           if (!document.querySelector('#codex-status').textContent.includes('Select an absolute path')) throw new Error('Missing Codex error not shown');
+          const usage = document.querySelector('#codex-usage');
+          if (typeof window.organisAgents.codexUsage !== 'function' || usage.disabled) throw new Error('Usage check unavailable');
+          usage.click();
+          while (usage.disabled) {
+            if (Date.now() > deadline) throw new Error('Usage check did not finish');
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
+          if (!document.querySelector('#codex-status').textContent.includes('Account usage unavailable'))
+            throw new Error('Missing usage must not imply available quota');
         })()`);
         console.log('ORGANIS_DESKTOP_CODEX_CHECK_SMOKE_OK');
         await window.webContents.executeJavaScript(`(async () => {
@@ -233,6 +244,8 @@ function createWindow() {
           return true;
         })()`);
         console.log('ORGANIS_DESKTOP_EXECUTION_SMOKE_OK');
+        await require('./vault-smoke.cjs')(window,smokeRoot,collection);
+        console.log('ORGANIS_DESKTOP_VAULT_COLLECTION_OK');
         console.log('ORGANIS_DESKTOP_SMOKE_OK');
         await finishSmoke(0);
       } catch (error) { console.error(error.message); await finishSmoke(1); }
@@ -294,6 +307,7 @@ app.whenReady().then(async () => {
   updates.start();
 }).catch(error => { console.error(`Startup failed: ${error.message}`); app.exit(1); });
 app.on('before-quit', event => {
+  collection.stop();
   updates?.dispose();
   if (!quitting && execution) {
     event.preventDefault();

@@ -82,6 +82,10 @@ test('Codex intake rejects reused request ids, limits retained ids and honors cl
   assert.deepEqual(closed.handle(binding.connectionId, request()), { disposition: 'stop', reason: 'closed' });
   assert.equal(createCodexApprovalIntake({ ...binding, version: '0.171.0' })
     .handle(binding.connectionId, request()).disposition, 'deny');
-  assert.throws(() => createCodexApprovalIntake({ ...binding, version: '0.172.0' }), TypeError);
+  assert.equal(createCodexApprovalIntake({ ...binding, version: '0.172.0' })
+    .handle(binding.connectionId, request()).disposition, 'deny');
+  for (const version of ['0.172.1', '0.173.0', '0.172.0-alpha.1']) {
+    assert.throws(() => createCodexApprovalIntake({ ...binding, version }), TypeError);
+  }
   assert.throws(() => createCodexApprovalIntake({ ...binding, turnId: '' }), TypeError);
 });

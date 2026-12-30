@@ -175,3 +175,42 @@ test('a target linked to a second path cannot be selected or changed', async t =
   await unlink(alias);
   await fixture.assertUnchanged();
 });
+
+test('a delayed workspace check cannot use an expired collaboration approval',async t=>{
+  const fixture=await setup(t);
+  const proposal=await fixture.propose();
+  const apply=fixture.runtime.applyCodexFileChange.bind(fixture.runtime);
+  let expired=false;
+  fixture.runtime.applyCodexFileChange=async(...args)=>{
+    await delay(1);
+    expired=true;
+    return apply(...args);
+  };
+  await assert.rejects(fixture.controller.approve(proposal.id,()=>{
+    if (expired) throw new Error('Approval expired');
+  }),/Approval expired/);
+  await fixture.assertUnchanged();
+  const [run]=fixture.runtime.listRuns();
+  assert.equal(fixture.runtime.events(run.id).some(event=>event.type==='codex_file_change_authorized'),false);
+  await assert.rejects(fixture.controller.approve(proposal.id),/no longer available/);
+});
+
+test('discard cannot turn a lost write acknowledgement into a declined confirmation',async t=>{
+  const fixture=await setup(t);
+  const proposal=await fixture.propose();
+  const apply=fixture.runtime.applyCodexFileChange.bind(fixture.runtime);
+  const written=Promise.withResolvers(),finish=Promise.withResolvers();
+  fixture.runtime.applyCodexFileChange=async(...args)=>{
+    await apply(...args);
+    written.resolve();
+    await finish.promise;
+    throw new Error('write acknowledgement lost');
+  };
+  const applying=fixture.controller.approve(proposal.id,()=>{});
+  await written.promise;
+  await fixture.controller.discard();
+  finish.resolve();
+  await assert.rejects(applying,/acknowledgement lost/);
+  assert.equal(await readFile(fixture.file,'utf8'),replacement);
+  await assert.rejects(fixture.controller.approve(proposal.id),/no longer available/);
+});

@@ -27,7 +27,18 @@ async function waitForApproval(query, id, signal) {
 
 async function setup(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'organis-codex-cli-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const children = new Map();
+  t.after(async () => {
+    // A CLI awaiting approval can handle SIGTERM without exiting. Keep its
+    // temporary database alive until the owned child has actually closed.
+    await Promise.all(Array.from(children, async ([child, closed]) => {
+      const running = () => child.exitCode === null && child.signalCode === null;
+      if (running()) child.kill();
+      const deadline = setTimeout(() => { if (running()) child.kill('SIGKILL'); }, 1000);
+      try { await closed; } finally { clearTimeout(deadline); }
+    }));
+    await rm(root, { recursive: true, force: true });
+  });
   const state = path.join(root, 'state');
   const project = path.join(root, 'project');
   await mkdir(project);
@@ -42,7 +53,8 @@ async function setup(t) {
       stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true
     });
     const closed = once(child, 'close');
-    t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+    children.set(child, closed);
+    child.once('close', () => children.delete(child));
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
     const next = async () => {
       const line = await lines.next();
@@ -90,7 +102,7 @@ test('CLI sends an inline option-like prompt as literal text', { timeout: 15000 
   assert.equal((await query('run', 'list')).runs.length, 1);
 });
 
-test('CLI selects a catalog model on Codex 0.171.0 and does not silently substitute one', { timeout: 15000 }, async t => {
+test('CLI selects a catalog model on Codex 0.172.0 and does not silently substitute one', { timeout: 15000 }, async t => {
   const { start, query } = await setup(t);
   for (const [scenario, expected] of [['model-selected', 'completed'], ['model-missing', 'failed']]) {
     const launched = start(scenario, ['--prompt', prompt, '--model', 'fixture-model']);
@@ -321,6 +333,12 @@ test('explicit local task survives two separate synthetic Codex attempts', {time
     assert.equal(run.session.provider,'codex');
     assert.equal(run.session.originHostId,binding.hostId);
     assert.ok(run.session.sessionId);
+    assert.equal(run.session.resumable,false);
   }
+  const preview=await query('project','resume-preview',registration.id,taskId,binding.hostId,'codex');
+  assert.equal(preview.route,'new-session');
+  assert.equal(preview.routeReason,'session-reuse-unavailable');
+  assert.equal(preview.writeAllowed,false);
+  assert.ok(!JSON.stringify(preview).includes(history.runs[0].session.sessionId));
   assert.ok(!JSON.stringify(history).includes(prompt));
 });

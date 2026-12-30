@@ -1365,3 +1365,40 @@ test('assigned memory gaps require verified exit and the original attempt even a
   assert.equal(api.predict(job).samples,21);
   assert.equal(api.audit(job.task).filter(r=>r.reason==='memory-recovered').length,1);
 });
+
+test('model preview shows post-job units and funds only on fresh available quotes',async t=>{
+  const {modelReport}=await import('../apps/cli/src/model-report.mjs');
+  const {api,state,connections}=setup(t);
+  api.record(job,measurement);
+  train(api,'paid');
+  state.policy={allowed:true,paid:true};
+  const review=api.reviewModels(job,device,{...quota,used:90},[option('paid',1,190)]);
+  const report=JSON.parse(modelReport(review,true,state.time));
+  assert.deepEqual(report.models.map(r=>[r.units,r.remaining,r.funds]),[[10,0,200],[1,99,10]]);
+  assert.match(modelReport(review,false,state.time),/after job 99 units remaining .*10 micros remaining/);
+  assert.deepEqual(report.alternatives,['paid']);
+  const expired=JSON.parse(modelReport(review,true,review.models[0].expires));
+  assert.deepEqual(expired.alternatives,[]);
+  assert.ok(expired.models.every(row=>!('remaining' in row) && !('funds' in row) && !('units' in row)));
+  for (const change of [{remaining:-1},{funds:null},{units:0},{remaining:undefined},{funds:2**53}]) {
+    const altered=structuredClone(review);
+    Object.assign(altered.models[1],change);
+    assert.throws(()=>modelReport(altered,true,state.time),{code:'INVALID_ARGUMENT'});
+  }
+  assert.equal(connections[0].prepare('SELECT count(*) n FROM worker_reservation').get().n,0);
+});
+
+test('an expired account veto cannot uncover a different suggestion in the same review',async()=>{
+  const {modelReport}=await import('../apps/cli/src/model-report.mjs');
+  const review={task:'a',account:'profile',device:'device',reviewedAt:100,models:[
+    {model:'preferred',reason:'quota',micros:0,resetAt:500,expires:400},
+    {model:'other',reason:'account-blocked',expires:200},
+    {model:'third',reason:'available',micros:0,expires:400}
+  ]};
+  for (const now of [199,200,201]) {
+    const report=JSON.parse(modelReport(review,true,now));
+    assert.deepEqual(report.alternatives,[]);
+    assert.deepEqual(report.options,['wait','refresh']);
+    assert.doesNotMatch(modelReport(review,false,now),/Alternatives requiring/);
+  }
+});

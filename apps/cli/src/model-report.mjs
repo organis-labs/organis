@@ -27,6 +27,12 @@ export function modelReport(review,json=false,now=Date.now()) {
       check(amount(micros));
       status.micros=micros;
     }
+    if (reason==='available' && (row.remaining!==undefined || row.funds!==undefined)) {
+      check(amount(row.units) && row.units>0 && amount(row.remaining) && amount(row.funds));
+      status.units=row.units;
+      status.remaining=row.remaining;
+      status.funds=row.funds;
+    }
     if (reason==='quota' || reason==='cost' || resetAt!==undefined) {
       check(timestamp(resetAt) && resetAt>=expires);
       status.resetAt=resetAt;
@@ -44,8 +50,11 @@ export function modelReport(review,json=false,now=Date.now()) {
     }
     return status;
   });
-  const blocked=models.some(row=>row.reason==='account-blocked' ||
-    row.windows?.some(w=>w.usedPercent>=100) || row.reason.startsWith('account-usage-'));
+  // Stale display rows omit their original reason. Expiry of an account
+  // veto requires a fresh review, even if a sibling quote lives longer.
+  const blocked=review.models.some(row=>row.reason==='account-blocked' ||
+    row.reason.startsWith('account-usage-') ||
+    (Array.isArray(row.accountWindows) && row.accountWindows.some(w=>w?.usedPercent===100)));
   const alternatives=blocked || models[0].reason==='stale' ? [] :
     models.slice(1).filter(row=>row.reason==='available').map(row=>row.model);
   const options=['wait','refresh'];
@@ -55,6 +64,10 @@ export function modelReport(review,json=false,now=Date.now()) {
   for (const row of models) {
     const parts=[row.model,row.reason];
     if (row.micros!==undefined) parts.push('estimated cost '+row.micros+' micros');
+    if (row.remaining!==undefined) {
+      parts.push('job usage '+row.units+' units','after job '+row.remaining+' units remaining',
+        row.funds+' micros remaining');
+    }
     if (row.resetAt!==undefined) parts.push('model reset '+utc(row.resetAt));
     if (row.expires!==undefined) parts.push('review expires '+utc(row.expires));
     lines.push(parts.join(' | '));

@@ -453,7 +453,12 @@ Pipe one trusted controller result from `JSON.stringify(budget.reviewModels(...)
 to `organis project compare-models` (64 KiB maximum). Use `--json` for
 a reduced report. The CLI prints UTC deadlines, estimated cost in millionths
 of the configured currency and near-limit account windows. An unknown
-account reset stays unknown. A missing or future review timestamp, a deadline
+account reset stays unknown. For available quotes the CLI shows estimated
+job usage (`units`), the model units left after the job (`remaining`) and
+the remaining budget in millionths (`funds`). A zero balance is valid.
+Expired rows omit these figures. An expired account block still suppresses
+alternatives until a fresh review, even if another quote has a later expiry.
+A missing or future review timestamp, a deadline
 more than 30 seconds after review, or an elapsed quote invalidates that
 suggestion. An account block suppresses alternatives. No account, device or
 task identifier is printed. The CLI does not authenticate its input, contact

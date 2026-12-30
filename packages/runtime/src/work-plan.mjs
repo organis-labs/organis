@@ -9,10 +9,12 @@ const id = value => typeof value === 'string' && value.length > 0 && value.lengt
 
 // The caller resolves aliases and establishes a single workspace boundary.
 // These are logical paths only. Reject ambiguous forms even on case-sensitive hosts.
+// Device names can refer to the same Windows device across unrelated directories.
+const deviceName = /^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/i;
 function pathKey(path) {
   requirePlan(typeof path === 'string' && path.length <= 4096 && path.isWellFormed());
   const parts = path.split('/');
-  requirePlan(parts.every(part => id(part) && !/[\\:*?"<>|]/.test(part) && !part.endsWith('.')));
+  requirePlan(parts.every(part => id(part) && !/[\\:*?"<>|]/.test(part) && !part.endsWith('.') && !deviceName.test(part)));
   // Decompose first so dotted I and Greek accents compare consistently.
   // Lowercase before expansion so both forms of sharp S map to SS.
   // Keep this key private to conflict checks, never rewrite approved paths.

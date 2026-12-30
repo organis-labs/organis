@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { githubPlanSource } from '../../../packages/runtime/src/worker-plan.mjs';
-import { issueHierarchy } from '../../../packages/runtime/src/work-plan.mjs';
+import { planWork } from '../../../packages/runtime/src/work-plan.mjs';
 import { RuntimeError } from '../../../packages/runtime/src/contracts.mjs';
 
 // Only fetch issue titles after matching project membership and the repository allowlist.
@@ -189,8 +189,9 @@ async function loadTasks(variables, allowed, organization, worker, hierarchy, gu
     await confirmMembership();
   }
   const rows=[...tasks.values()].map(({external,...row})=>row);
-  if (hierarchy) issueHierarchy(rows);
-  check(new Set(rows.map(row=>row.taskId)).size===rows.length);
+  // Validate both graphs before printing titles or handing IDs to a controller.
+  // No local assignments are supplied, so nothing can become runnable here.
+  planWork({ projectId: id, tasks: rows }, new Map());
   check(new Set(rows.map(row=>row.repository.toLowerCase()+'#'+row.number)).size===rows.length);
   return { projectId: id, tasks: rows };
 }

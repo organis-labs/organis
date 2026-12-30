@@ -63,6 +63,25 @@ function fixture(t,elapsed) {
   return {api,reserve,claim,plan,specs,control,dbFor,policy,job,device,quota};
 }
 
+test('portable scopes reject device aliases before reserving either worker',t=>{
+  const {reserve,dbFor,policy,specs}=fixture(t);
+  const peerDb=dbFor();
+  const peer=workerBudget(peerDb,policy);
+  const build=specs.get('build'), edit=specs.get('edit');
+  build.writes=['src/NUL.txt'];
+  edit.reads=['out/nul'];
+  assert.throws(()=>reserve('build'),{code:'INVALID_ARGUMENT'});
+  build.writes=['src/null.txt'];
+  for (const name of ['nul','CON.log','prn .log','Aux','CoM1','com¹','LPT².txt','lpt³','lpt9']) {
+    edit.reads=['out/'+name+'/file'];
+    assert.throws(()=>reserve('edit',peer,'two'),{code:'INVALID_ARGUMENT'},name);
+  }
+  assert.equal(peerDb.prepare('SELECT count(*) AS n FROM worker_reservation').get().n,0);
+  edit.reads=['out/com10/file','out/auxiliary','src/console.txt'];
+  assert.ok(reserve('build').lease);
+  assert.ok(reserve('edit',peer,'two').lease);
+});
+
 test('durable scopes fence stale plans across connections without blocking independent work',t=>{
   const {api,reserve,dbFor,policy,plan,specs}=fixture(t);
   const first=reserve('build');

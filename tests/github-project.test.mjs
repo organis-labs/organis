@@ -103,6 +103,8 @@ if (query.startsWith('query Membership')) {
     if (mode==='worker-ready') data.nodes[0].blockedBy=page([b],false);
     if (mode==='worker-duplicate') data.nodes[1].number=1;
   }
+  if (mode.endsWith('-self')) data.nodes[0].blockedBy=page([a],false);
+  if (mode.endsWith('-loop-edge')) data.nodes[1].blockedBy=page([a],false);
   if (mode.startsWith('drift-')) {
     if (!fs.existsSync('read')) fs.writeFileSync('read','');
     else {
@@ -540,7 +542,7 @@ test('inconsistent project pages never yield partial output',t=>{
   }
 });
 
-test('project details enforce unique issue locations and the blocker limit in both projections', t => {
+test('project details enforce unique issue locations, acyclic dependencies and the blocker limit in both projections', t => {
   const run = fixture(t, true);
   for (const prefix of ['preview', 'worker']) {
     const args = prefix === 'worker' ? [...flags, '--worker-ids'] : flags;
@@ -548,7 +550,7 @@ test('project details enforce unique issue locations and the blocker limit in bo
     assert.equal(accepted.status, 0, accepted.stderr);
     assert.equal(JSON.parse(accepted.stdout).tasks[0].hasExternalBlockers, true);
     assert.doesNotMatch(accepted.stdout, /private-id/);
-    for (const error of ['location', 'overflow']) {
+    for (const error of ['location', 'overflow', 'self', 'loop-edge']) {
       const result = run(prefix + '-' + error, args);
       assert.equal(result.status, 1, prefix + '-' + error);
       assert.equal(result.stdout, '');

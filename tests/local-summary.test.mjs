@@ -156,3 +156,54 @@ test('prepared excerpts cannot be sent after approval is withdrawn and restored'
   await assert.rejects(send(),/summary review/);
   assert.equal(sends,0);
 });
+
+test('offline CLI compares the full review matrix without raising other stdin limits', () => {
+  const cli = fileURLToPath(new URL('../apps/cli/src/main.mjs', import.meta.url));
+  const run = (input, command = 'compare-summaries') =>
+    spawnSync(process.execPath, [cli, 'project', command, '--json'],
+      {input, encoding:'utf8', timeout:30000});
+  const cases = Array.from({length:100}, (_, index) => ({
+    evidence:index.toString(16).padStart(64, '0'),
+    trials:Array.from({length:16}, (_, n) => ({
+      ...trial('model-' + n), ratings:Array(128).fill('incorrect'),
+      costMicros:index === 99 && n === 15 ? null : 3
+    }))
+  }));
+  const limit = 4 * 1024 * 1024;
+  const input = JSON.stringify({cases}).padEnd(limit);
+  const result = run(input);
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.deepEqual(report, compareSummaries({cases}));
+  assert.equal(report.results[15].incorrect, 12800);
+  assert.equal(report.results[15].costMicros, null);
+  assert.equal(report.results[0].costMicros, 300);
+  assert.ok(!result.stdout.includes(cases[0].evidence));
+  for (const [text, command, message] of [
+    [input + ' ', 'compare-summaries', /4 MiB/],
+    [JSON.stringify({cases:[sample('a')]}).padEnd(65537), 'plan', /64 KiB/]
+  ]) {
+    const denied = run(text, command);
+    assert.equal(denied.status, 2, denied.stderr);
+    assert.equal(denied.stdout, '');
+    assert.match(denied.stderr, message);
+  }
+});
+
+test('the offline review allowance never expands model input, including UTF-8 overhead', async () => {
+  const envelope = JSON.stringify({excerpts:[''], style:'brief'});
+  const prefix = '검토'.repeat(10000);
+  const text = prefix + 'x'.repeat(65536 - Buffer.byteLength(envelope + prefix));
+  let sent = 0;
+  const send = value => localSummary(grant, [{source:grant.reads[0], text:value}], {
+    ...opts(),
+    infer(bytes) {
+      sent++;
+      assert.equal(Buffer.byteLength(bytes), 65536);
+      return reply;
+    }
+  });
+  await send(text);
+  await assert.rejects(send(text + 'x'), {code:'INVALID_ARGUMENT'});
+  assert.equal(sent, 1);
+});

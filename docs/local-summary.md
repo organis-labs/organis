@@ -146,6 +146,11 @@ object to `organis project compare-summaries --json` on stdin. For example:
 ]}]}
 ```
 
+The offline scorecard accepts up to 4 MiB of UTF-8 JSON. Compact JSON fits
+100 cases with 16 trials per case and 128 ratings per trial. This limit
+applies only to the review data. Model excerpts still have a separate
+64 KiB limit including the serialized style and envelope.
+
 Group only trials with identical evidence digests. Every case must contain
 the same distinct labels and each trial in a case must use the same rubric.
 Use aliases instead of account names. Only include measured costs in millionths

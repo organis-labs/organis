@@ -6,13 +6,17 @@ import { parseArgs } from 'node:util';
 import { RuntimeError } from '../../../packages/runtime/src/contracts.mjs';
 import { discoverProjects, ProjectRegistry } from '../../../packages/runtime/src/projects.mjs';
 
-async function handoffInput(label = "Handoff", raw = false) {
+async function handoffInput(label = "Handoff", {raw = false, reviewMatrix = false} = {}) {
   if (process.stdin.isTTY) throw new RuntimeError('INVALID_ARGUMENT', 'Pipe one JSON event on stdin.');
+  const limit = reviewMatrix ? 4 * 1024 * 1024 : raw ? 65538 : 65536;
   const chunks = [];
   let size = 0;
   for await (const chunk of process.stdin) {
     size += chunk.length;
-    if (size > (raw ? 65538 : 65536)) throw new RuntimeError('INVALID_ARGUMENT', label + ' exceeds 64 KiB.');
+    if (size > limit) {
+      const unit = reviewMatrix ? '4 MiB' : '64 KiB';
+      throw new RuntimeError('INVALID_ARGUMENT', label + ' exceeds ' + unit + '.');
+    }
     chunks.push(chunk);
   }
   try {
@@ -67,7 +71,7 @@ export async function projectCommand([command, ...args]) {
   }
   if (command === 'compare-summaries') {
     const {compareSummaries}=await import('../../../packages/runtime/src/local-summary.mjs');
-    const report=compareSummaries(await handoffInput('Summary comparison'));
+    const report=compareSummaries(await handoffInput('Summary comparison', {reviewMatrix:true}));
     console.log(JSON.stringify(report,null,values.json ? 0 : 2));
     return;
   }
@@ -105,7 +109,7 @@ export async function projectCommand([command, ...args]) {
     }
     patchPaths=selection.paths;
     incoming=selection.document;
-  } else if (command==='compare-transfer') incoming=await handoffInput('Transfer',true);
+  } else if (command==='compare-transfer') incoming=await handoffInput('Transfer', {raw:true});
   let selectedHandoff;
   if (command==='brief' && values.open) {
     if (values.review) throw new RuntimeError('INVALID_ARGUMENT','Choose either --review or --open.');

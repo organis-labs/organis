@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {DatabaseSync} from 'node:sqlite';
-import {createHash,generateKeySync} from 'node:crypto';
+import {createHash,generateKeySync,randomUUID} from 'node:crypto';
+import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {ProjectRegistry} from '../packages/runtime/src/projects.mjs';
+import {recallProject} from '../apps/cli/src/project-recall.mjs';
+import {alertOutbox} from '../packages/runtime/src/alerts.mjs';
 import {Worker} from 'node:worker_threads';
 import {once} from 'node:events';
 import {claimControl,localClaims} from '../packages/runtime/src/local-claim.mjs';
@@ -12,12 +18,12 @@ import {checkpointStore,handlePressure} from '../packages/runtime/src/checkpoint
 const payload={plan:'fixture',conversation:'synthetic notes',gitPatch:'sample diff',completedTools:'checked'};
 const transfer=bytes=>{assert.ok(!Buffer.from(bytes).includes(payload.conversation));return bytes;};
 
-function setup(t,elapsed,deferSave=false,checkpointTick) {
+function setup(t,elapsed,deferSave=false,checkpointTick,identity={}) {
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
   const control={time:100,allowed:true,stopped:false};
   const now=()=>control.time;
-  const job={task:'build',account:'local',model:'fixture',kind:'test',cpu:1,gpu:0,
+  const job={task:identity.taskId??'build',account:'local',model:'fixture',kind:'test',cpu:1,gpu:0,
     inputBytes:0,contextTokens:0,units:1,micros:0};
   const quota={account:'local',model:'fixture',at:100,resetAt:60000,limit:100,used:0,limitMicros:0,usedMicros:0};
   const spec={state:'pending',stage:'execute',attempts:0,tool:'codex',artifact:'original',
@@ -27,7 +33,7 @@ function setup(t,elapsed,deferSave=false,checkpointTick) {
       options:{maxRetries:1},specs:new Map([[job.task,spec]])})});
   const peak={parentMiB:10,childrenMiB:0};
   for(let i=0;i<20;i++) budget.record(job,peak);
-  const config={realm:'realm',project:'project',key:generateKeySync('aes',{length:256}),
+  const config={realm:identity.realmId??'realm',project:identity.logicalProjectId??'project',key:generateKeySync('aes',{length:256}),
     now,elapsed:checkpointTick,authorize:()=>control.allowed,stopped:()=>control.stopped};
   const store=checkpointStore(db,config);
   const device=id=>({id,at:100,paused:false,total:{ram:100,cpu:10,gpu:0,slots:1},
@@ -576,10 +582,6 @@ test('assigned recovery survives separate TLS peer faults without starting a sec
   assert.equal(starts,1);
 });
 
-import {mkdtempSync,rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-
 test('a new receiver restores a persisted TLS replica with a read-only grant and no source upload',{timeout:25000},async t=>{
   const {ticket,store,task,handoff,db}=setup(t,undefined,false,()=>100);
   const certs=statusCertificates();
@@ -628,4 +630,110 @@ test('a new receiver restores a persisted TLS replica with a read-only grant and
     return {pid:1};
   }).pid,1);
   assert.throws(()=>store.replicaPin(ticket,task.target));
+});
+
+test('recalled evidence survives critical pressure, a dropped transfer and an offline requester',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'organis-continuity-'));
+  const folder=join(root,'checkout');
+  mkdirSync(folder);
+  const registry=new ProjectRegistry(join(root,'state'));
+  let inboxDb;
+  t.after(()=>{
+    if (inboxDb?.isOpen) inboxDb.close();
+    registry.close();
+    rmSync(root,{recursive:true,force:true});
+  });
+  const {id}=await registry.addProject(folder);
+  const {realmId,logicalProjectId}=await registry.bindCheckout(id,randomUUID());
+  const {taskId}=await registry.projectTasks(id,'create',['Recovery check']);
+  const record=async (decision,result)=>{
+    const eventId=randomUUID();
+    await registry.projectTasks(id,'record',[taskId,{eventId,status:'interrupted',
+      goal:'Reconnect fixture',decision,rationale:'Review saved evidence',files:['fixture.js'],
+      verification:{command:'PRIVATE_COMMAND',result},unresolved:['Check result'],next:['PRIVATE_STEP'],
+      commit:'a'.repeat(40),changes:'clean'}]);
+    return eventId;
+  };
+  const failed=await record('Retry connection','fail');
+  await record('Await review','pass');
+  const summary=await registry.projectTasks(id,'summary',[taskId]);
+  assert.equal(summary.count,2);
+  const [hit]=await recallProject(registry,id,taskId,{automatic:true,latestFailure:true,
+    query:'Reconnect',byteBudget:2048});
+  assert.equal(hit.eventId,failed);
+  assert.equal(hit.reason.superseded,true);
+  const snapshot={plan:summary.latest.decision,conversation:JSON.stringify(hit),
+    gitPatch:'',completedTools:failed};
+  assert.doesNotMatch(snapshot.conversation,/PRIVATE_COMMAND|PRIVATE_STEP/);
+
+  const {origin,task,store,handoff,blocked}=setup(t,undefined,true,undefined,
+    {realmId,logicalProjectId,taskId});
+  const {ticket}=handlePressure({level:'critical',at:100,treeMiB:10,
+    swapMiBPerMinute:null,freeDiskMiB:100},{...monitorLimits,now:100},
+    {store,task,sourceLease:origin.lease,capture:()=>snapshot});
+  await assert.rejects(store.prepareAssigned(ticket,'target',{transfer:async()=>{throw new Error('offline');}}));
+  assert.equal(blocked().reason,'busy');
+  const staged=await store.prepareAssigned(ticket,'target',{transfer:bytes=>{
+    assert.equal(Buffer.from(bytes).includes('Retry connection'),false);
+    return bytes;
+  }});
+  const destination=handoff(ticket);
+  const {destinationAttempt,claims,request,budget,lease}=destination;
+  const ids={runId:randomUUID(),attemptId:destinationAttempt};
+  const deviceId=randomUUID();
+  let allowed=true;
+  const connect=()=>{
+    inboxDb=new DatabaseSync(join(root,'requester.sqlite'));
+    return alertOutbox(inboxDb,{realmId,logicalProjectId,deviceId,now:()=>100,authorize:()=>allowed});
+  };
+  const requester=connect();
+  requester.watch(ids,500);
+  requester.ingest({...ids,sequence:1,state:'running'});
+  inboxDb.close();
+  let launches=0;
+  const spawn=(_,attempt,state)=>{
+    launches++;
+    assert.equal(attempt,ids.attemptId);
+    assert.deepEqual(state,snapshot);
+    return new Worker(new URL('./fixtures/continuity-reader.mjs',import.meta.url),{
+      execArgv:[],workerData:{file:join(root,'state','projects.sqlite'),scope:{realmId,logicalProjectId},taskId,state}
+    });
+  };
+  const worker=staged.launch(destination,spawn);
+  t.after(()=>worker.terminate());
+  const exit=once(worker,'exit');
+  const result=once(worker,'message');
+  assert.throws(()=>staged.launch(destination,spawn));
+  assert.equal(launches,1);
+  const [[{digest,peak,verifiedEvent}],exitCode]=await Promise.all([result,exit]);
+  assert.equal(verifiedEvent,failed);
+  assert.equal(digest,createHash('sha256').update(JSON.stringify(snapshot)).digest('hex'));
+  assert.deepEqual(exitCode,[0]);
+  assert.equal(claims.stopped(request,destinationAttempt).state,'finished');
+  assert.ok(budget.release(lease,{stopped:true,attempt:destinationAttempt,parentMiB:peak,
+    childrenMiB:0,units:1,micros:0,resetAt:60000}));
+
+  const reconnected=connect();
+  await assert.rejects(reconnected.repair(ids,2,async()=>{throw new Error('offline');}));
+  assert.equal(reconnected.status(ids).state,'unconfirmed');
+  inboxDb.close();
+  const restored=connect();
+  const completion={...ids,sequence:2,state:'completed'};
+  // A late answer from the old attempt cannot fill the successor's gap.
+  await assert.rejects(restored.resumeRepairs(async()=>[{...completion,attemptId:task.attempt}]));
+  assert.equal(restored.status(ids).state,'unconfirmed');
+  assert.deepEqual(restored.pending(),[]);
+  assert.equal(await restored.resumeRepairs(async page=>{
+    assert.deepEqual([page.attemptId,page.runId,page.from,page.to],[destinationAttempt,ids.runId,2,2]);
+    return [completion];
+  }),1);
+  assert.equal(restored.ingest(completion),false);
+  const [notice]=restored.pending();
+  assert.deepEqual(restored.pending(),[{ticket:notice.ticket,title:'Organis',body:'Open Organis to view an update.'}]);
+  allowed=false;
+  assert.throws(()=>restored.openInApp(notice.ticket),{code:'SCOPE_DENIED'});
+  allowed=true;
+  assert.deepEqual(restored.openInApp(notice.ticket),completion);
+  assert.equal(restored.acknowledge(notice.ticket),true);
+  assert.deepEqual(restored.pending(),[]);
 });

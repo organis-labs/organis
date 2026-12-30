@@ -44,3 +44,30 @@ The drill opts into local queue timing. In `sourceUpload`, `queueMs` is the
 last attachment's wait after local collection and `durationMs` covers the
 individual upload attempt. The batch measurement `uploadDelayMs` also includes
 collection work. The recovery target has no upload sample of its own.
+
+## Resume a task while the requesting device is offline
+
+Run this separate synthetic test from the checkout root:
+
+```sh
+node --test --test-name-pattern="recalled evidence" tests/worker-recovery.test.mjs
+```
+
+The test saves a failure followed by a successful check. It recalls the
+superseded failure and keeps the latest decision as the plan. A simulated
+critical memory reading triggers an encrypted checkpoint. The first transfer
+fails, so the source retains its reservation. After a successful retry and
+confirmed source exit, a single successor Worker opens the temporary project
+database read-only and verifies the task, event, excerpt and previous result.
+
+The requester closes its SQLite connection before the Worker starts. On
+reopening, the first attempt to fetch the missing completion fails. The gap
+survives another restart. A late result from the source attempt leaves the
+successor unconfirmed. Only the successor's completion fills that gap.
+A duplicate produces one generic notification, and opening it requires a
+fresh permission check.
+
+The test harness connects the components and supplies the event feed. It uses
+one machine, a local Worker thread and a temporary requester database. It
+does not contact an AI provider, trigger real memory exhaustion, send a push
+notification or verify a phone UI.

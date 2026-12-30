@@ -172,7 +172,7 @@ test('manual assignments never spill over and automatic choices respect ordered 
   assert.equal(api.start(selected.lease,auto,hosts[3],quota),false);
   const db=connections[0];
   claimControl(db,'preferred').enroll('local');
-  const claims=localClaims(db,{target:'preferred',controller:'local',generation:1,now:()=>100,
+  const claims=localClaims(db,{target:'preferred',controller:'local',generation:1,now:()=>100,elapsed:()=>100,
     permitted:()=>true,verifyExit:()=>true});
   const request={task:job.task,command:'run',controller:'local',requester:'local',artifact:'checked',
     target:'preferred',args:[],expires:1000};
@@ -234,7 +234,7 @@ test('revoked, expired and ambiguous launches retain capacity until verified exi
     api.record(job,measurement);
     claimControl(db,device.id).enroll('local');
     let exited=false;
-    const claims=localClaims(db,{target:device.id,controller:'local',generation:1,now:()=>state.time,
+    const claims=localClaims(db,{target:device.id,controller:'local',generation:1,now:()=>state.time,elapsed:()=>state.time,
       permitted:()=>true,verifyExit:()=>exited});
     const req={task:job.task,command:'start',target:device.id,requester:'local',controller:'local',
       args:[],artifact:'approved',expires:60000};
@@ -501,7 +501,7 @@ test('settlement on another host between activation and launch rechecks shared u
     claimControl(db,device.id).enroll('local');
     let exited=false;
     const claims=localClaims(db,{target:device.id,controller:'local',generation:1,
-      now:()=>state.time,permitted:()=>true,verifyExit:()=>exited});
+      now:()=>state.time,elapsed:()=>state.time,permitted:()=>true,verifyExit:()=>exited});
     const request={task:job.task,command:'start',target:device.id,requester:'local',
       controller:'local',args:[],artifact:'reviewed',expires:60000};
     const automatic={...job,mode:'automatic',micros:5};
@@ -538,7 +538,7 @@ test('launch compares the committed RAM reservation with new matching peak measu
     claimControl(db,device.id).enroll('local');
     let exited=false;
     const claims=localClaims(db,{target:device.id,controller:'local',generation:1,
-      now:()=>state.time,permitted:()=>true,verifyExit:()=>exited});
+      now:()=>state.time,elapsed:()=>state.time,permitted:()=>true,verifyExit:()=>exited});
     const request={task:job.task,command:'launch',target:device.id,requester:'local',
       controller:'local',args:[],artifact:'reviewed',expires:60000};
     const automatic={...job,mode:'automatic'};
@@ -708,7 +708,7 @@ test('launch rechecks the exact rate revision even if rounding hides a change',t
     const {lease}=api.assign(priced,[device],quota);
     claimControl(db,device.id).enroll('local');
     const claims=localClaims(db,{target:device.id,controller:'local',generation:1,
-      now:()=>state.time,permitted:()=>true,verifyExit:()=>true});
+      now:()=>state.time,elapsed:()=>state.time,permitted:()=>true,verifyExit:()=>true});
     const request={task:job.task,command:'launch',target:device.id,requester:'local',
       controller:'local',args:[],artifact:'reviewed',expires:60000};
     claims.submit(request);
@@ -860,7 +860,7 @@ test('an account block after reservation or activation prevents spawn, including
     const {lease}=api.assign(job,[device],quota);
     claimControl(db,device.id).enroll('local');
     const claims=localClaims(db,{target:device.id,controller:'local',generation:1,
-      now:()=>state.time,permitted:()=>true,verifyExit:()=>true});
+      now:()=>state.time,elapsed:()=>state.time,permitted:()=>true,verifyExit:()=>true});
     const request={task:job.task,command:'launch',target:device.id,requester:'local',
       controller:'local',args:[],artifact:'reviewed',expires:60000};
     claims.submit(request);
@@ -962,7 +962,7 @@ for (const change of ['allowed','automatic','paid','requireAccountUsage','device
     const {lease}=owner.assign(auto,[device],quota);
     claimControl(db,device.id).enroll('local');
     let exited=false;
-    const claims=localClaims(db,{target:device.id,controller:'local',generation:1,now:()=>state.time,
+    const claims=localClaims(db,{target:device.id,controller:'local',generation:1,now:()=>state.time,elapsed:()=>state.time,
       permitted:()=>true,verifyExit:()=>exited});
     const req={task:job.task,command:'launch',target:device.id,requester:'local',controller:'local',
       args:[],artifact:'approved',expires:1000};
@@ -1125,7 +1125,7 @@ test('a replacement controller cannot activate a prior hold even with the same n
   const next=control.replace(first,'local');
   control.recover(next,()=>true);
   const claims=localClaims(db,{target:device.id,controller:'local',generation:next.generation,
-    now:()=>100,permitted:()=>true,verifyExit:()=>true});
+    now:()=>100,elapsed:()=>100,permitted:()=>true,verifyExit:()=>true});
   const request={task:job.task,command:'new',target:device.id,requester:'local',
     controller:'local',args:[],artifact:'fixture',expires:60000};
   claims.submit(request);
@@ -1149,7 +1149,7 @@ test('missing enrollment evidence never authorizes a replacement or legacy assig
   const next=control.replace(first,'two');
   control.recover(next,()=>true);
   const claims=localClaims(db,{target:device.id,controller:'two',generation:next.generation,
-    now:()=>100,permitted:()=>true,verifyExit:()=>true});
+    now:()=>100,elapsed:()=>100,permitted:()=>true,verifyExit:()=>true});
   const request={task:job.task,command:'two',target:device.id,requester:'local',
     controller:'two',args:[],artifact:'fixture',expires:60000};
   claims.submit(request);
@@ -1204,7 +1204,7 @@ test('growth on another live lease fences an already activated launch on that de
   const db=connections[0];
   claimControl(db,device.id).enroll('local');
   const claims=localClaims(db,{target:device.id,controller:'local',generation:1,
-    now:()=>state.time,permitted:()=>true,verifyExit:()=>true});
+    now:()=>state.time,elapsed:()=>state.time,permitted:()=>true,verifyExit:()=>true});
   const request={task:job.task,command:'launch',target:device.id,requester:'local',
     controller:'local',args:[],artifact:'reviewed',expires:60000};
   claims.submit(request);
@@ -1339,7 +1339,7 @@ test('assigned memory gaps require verified exit and the original attempt even a
   const db=connections[0];
   claimControl(db,device.id).enroll('local');
   const claims=localClaims(db,{target:device.id,controller:'local',generation:1,
-    now:()=>state.time,permitted:()=>true,verifyExit:()=>true});
+    now:()=>state.time,elapsed:()=>state.time,permitted:()=>true,verifyExit:()=>true});
   const request={task:job.task,command:'settle',target:device.id,requester:'local',
     controller:'local',args:[],artifact:'reviewed',expires:60000};
   const {lease}=api.assign(job,[device],quota);

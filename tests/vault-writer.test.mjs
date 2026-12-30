@@ -692,13 +692,17 @@ test('a successful first status cannot be reused after the user responds',async 
   } finally {f.registry.close();}
 });
 
+// Give the synthetic registries time to complete Windows disk writes before
+// the first background poll. The production consent deadlines are unchanged.
+const slowRegistry=process.platform==='win32';
+const monitorTimeout=slowRegistry?60000:6000;
 for (const mode of ['lost','offline','replay']) {
-  test('active status monitoring stops unanswered message consent on '+mode,{timeout:process.platform==='win32'?30000:6000},async t=>{
+  test('active status monitoring stops unanswered message consent on '+mode,{timeout:monitorTimeout},async t=>{
     const a=await linkedWriter(t),b=await linkedWriter(t,a);
-    const keep=setTimeout(()=>{},5000);
+    const keep=setTimeout(()=>{},monitorTimeout);
     try {
       let failure=false,previous,waiting=false,rechecks=0;
-      const current=await b.grant('open',{statusIntervalMs:200,requestStatus:async query=>{
+      const current=await b.grant('open',{statusIntervalMs:slowRegistry?3000:200,requestStatus:async query=>{
         if (failure) {
           rechecks++;
           if (mode==='offline') throw Error('disconnected');
@@ -723,14 +727,14 @@ for (const mode of ['lost','offline','replay']) {
   });
 }
 
-test('closing the writer cancels the outstanding status request without overlapping polls',{timeout:process.platform==='win32'?30000:6000},async t=>{
+test('closing the writer cancels the outstanding status request without overlapping polls',{timeout:monitorTimeout},async t=>{
   const f=await linkedWriter(t);
-  const pending=Promise.withResolvers(),keep=setTimeout(()=>{},5000);
+  const pending=Promise.withResolvers(),keep=setTimeout(()=>{},monitorTimeout);
   try {
     let stored=false,calls=0;
     const polled=Promise.withResolvers();
     let waiting=false;
-    const current=await f.grant('open',{statusIntervalMs:150,requestStatus:(query,signal)=>{
+    const current=await f.grant('open',{statusIntervalMs:slowRegistry?1500:150,requestStatus:(query,signal)=>{
       // A background poll can run while the message dialog is still open.
       // Stall only the first request after the record has actually been stored.
       if (!stored) {
@@ -752,7 +756,7 @@ test('closing the writer cancels the outstanding status request without overlapp
     stored=true;
     const idle=watcher.next();
     const active=await pending.promise;
-    await new Promise(resolve=>setTimeout(resolve,230));
+    await new Promise(resolve=>setTimeout(resolve,slowRegistry?1600:230));
     assert.equal(calls,1);
     writer.close();
     assert.equal(active.aborted,true);

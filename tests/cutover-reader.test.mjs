@@ -217,7 +217,7 @@ function approvalPair(t,decisions) {
   const claimTarget={...project,target,controller,generation:1,requests};
   claimControl(db,target).enroll(controller);
   let time=1;
-  const claims=localClaims(db,{target,controller,generation:1,now:()=>time,
+  const claims=localClaims(db,{target,controller,generation:1,now:()=>time,elapsed:()=>time,
     permitted:()=>true,verifyExit:()=>true});
   for (const [i,decision] of decisions.entries()) {
     const request=requests[i];

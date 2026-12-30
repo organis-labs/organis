@@ -71,6 +71,21 @@ the provisioned device and tool. A match says nothing about installation
 in an external provider's files. Keep both snapshots and the underlying
 installations frozen until a separately authorized change is complete.
 
+The native reader now expects a CLI profile by default. It checks that the
+single profile row matches the independently provisioned device and public
+signer key, including when returning to the previous client. Missing or
+conflicting metadata stops review. For a standalone runtime fixture created
+without a CLI profile, explicitly set `skillTarget.profileKind` to
+`store-only` in the trusted host. That mode rejects a database containing a
+profile. Never infer this setting from the snapshot or retry in that mode
+after a failed CLI check.
+
+After an interrupted installation, [recover the private profile](skill-pack.md#after-an-interrupted-installation)
+before freezing copies. Compare the installed version and digest with the
+independent record and create fresh checkpoints. Recovery alone cannot
+resolve an uncertain command. Confirm its outcome through the original
+writer before requesting a new switch.
+
 For the offline skills rehearsal, use
 `switchOfflineSkills(authority, scope, {legacy, organis, digest, target}, approve)`.
 Both sources need an absolute SQLite file path in `file` and a trusted

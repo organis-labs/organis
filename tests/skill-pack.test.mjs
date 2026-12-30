@@ -292,6 +292,7 @@ test('offline parity checks the installed projection and pinned signed bytes bef
   const {readParity}=await import('../packages/runtime/src/cutover-parity.mjs');
   const {offlineReader,switchOfflineSkills}=await import('../packages/runtime/src/cutover-reader.mjs');
   const {db,dir,target,bundle,install,items}=fixture(t);
+  target.profileKind='store-only';
   const bytes=bundle();
   install(bytes);
   const digest=data=>createHash('sha256').update(data).digest('hex');
@@ -514,13 +515,7 @@ test('recover a hot journal without replaying the approved update or touching an
   }
   const file=join(a,'packs.sqlite');
   const peer=readFileSync(join(b,'packs.sqlite'));
-  const db=new DatabaseSync(file);
-  try { db.exec('CREATE TABLE pressure(data BLOB)'); } finally { db.close(); }
-  const child=spawnSync(process.execPath,['tests/fixtures/pack-interrupt.mjs'],{
-    input:JSON.stringify({file,update:update.toString('base64')}),encoding:'utf8',timeout:15000});
-  assert.equal(child.status,77,child.stderr);
-  const journal=readFileSync(file+'-journal');
-  assert.ok(journal.length>512 && journal[0]!==0);
+  const journal=interruptInstall(spawnSync,file,update);
   const cli=(...args)=>spawnSync(process.execPath,['apps/cli/src/main.mjs','pack',...args],{encoding:'utf8',timeout:15000});
   const args=[a,'codex','2'];
   const before=cli('inventory',...args);
@@ -593,4 +588,108 @@ test('recover diagnoses an inconsistent projection without changing it or exposi
   assert.equal(cli('recover',...args,selection).status,2);
   assert.deepEqual(readFileSync(file),before);
   for (const cmd of ['recover','compare']) assert.equal(cli(cmd,'--help').status,0);
+});
+
+function interruptInstall(spawnSync,file,update) {
+  const db=new DatabaseSync(file);
+  try { db.exec('CREATE TABLE pressure(data BLOB)'); } finally { db.close(); }
+  const child=spawnSync(process.execPath,['tests/fixtures/pack-interrupt.mjs'],{
+    input:JSON.stringify({file,update:update.toString('base64')}),encoding:'utf8',timeout:15000});
+  assert.equal(child.status,77,child.stderr);
+  const journal=readFileSync(file+'-journal');
+  assert.ok(journal.length>512 && journal[0]!==0);
+  return journal;
+}
+
+test('a recovered CLI profile must match the independently pinned device and signer in both directions',async t=>{
+  const {spawnSync}=await import('node:child_process');
+  const {packCommand}=await import('../apps/cli/src/pack.mjs');
+  const {cutover,resumeCutover}=await import('../packages/runtime/src/cutover.mjs');
+  const {switchOfflineSkills}=await import('../packages/runtime/src/cutover-reader.mjs');
+  const {dir,bundle,target,items}=fixture(t);
+  const profile=join(dir,'profile'), path=join(profile,'packs.sqlite'), file=join(dir,'old.sqlite');
+  const selection=join(dir,'bundle.json');
+  const pinned=target.publicKey.export({format:'der',type:'spki'}).toString('base64');
+  const {deviceId}=await packCommand(['init',profile,pinned]);
+  const bytes=bundle({os:[process.platform],items:items.slice(0,1)});
+  writeFileSync(selection,bytes);
+  await packCommand(['apply',profile,'codex','2',selection],()=>true);
+  interruptInstall(spawnSync,path,bundle({os:[process.platform],version:2}));
+  const recovered=await packCommand(['recover',profile,'codex','2']);
+  assert.equal(recovered.installedVersion,1);
+  assert.equal(recovered.valid,true);
+
+  const open=filename=>{
+    const db=new DatabaseSync(filename);
+    t.after(()=>{if (db.isOpen) db.close();});
+    return db;
+  };
+  const journal=join(dir,'authority.sqlite'), witness=join(dir,'witness.sqlite');
+  let owner=open(journal), pin=open(witness);
+  const scope={realmId:'fixture',logicalProjectId:'demo',feature:'skills'};
+  let gate=cutover(owner,scope,pin);
+  const old=open(file), current=open(path);
+  const hash=data=>createHash('sha256').update(data).digest('hex');
+  const digest=hash(bytes), manifestDigest=hash(JSON.stringify(JSON.parse(bytes).manifest));
+  for (const [db,source,host,snapshot] of [[old,'legacy','old','before'],[current,'organis',deviceId,digest]]) {
+    db.exec(`CREATE TABLE parity_checkpoint(snapshot TEXT PRIMARY KEY,source TEXT,hostId TEXT,
+      realmId TEXT,logicalProjectId TEXT,feature TEXT,epoch INTEGER,revision INTEGER,
+      complete INTEGER,total INTEGER,position INTEGER) STRICT`);
+    db.prepare("INSERT INTO parity_checkpoint VALUES (?,?,?,'fixture','demo','skills',1,0,1,1,1)")
+      .run(snapshot,source,host);
+  }
+  old.exec('CREATE TABLE parity_rows(snapshot TEXT,payload TEXT) STRICT');
+  old.prepare("INSERT INTO parity_rows VALUES ('before',?)")
+    .run(JSON.stringify({id:'review-basics',version:'1',manifestDigest}));
+  const skillTarget={...target,deviceId,os:process.platform};
+  const change=(target,approve)=>switchOfflineSkills(gate,scope,{
+    legacy:{file,hostId:'old'},organis:{file:path,hostId:deviceId,skillTarget},digest,target
+  },approve);
+  const refuse=()=>assert.fail('unexpected approval prompt');
+  const set=current.prepare('UPDATE pack_profile SET device=?,signer=? WHERE id=1');
+  for (const kind of ['store-only','unknown',null]) {
+    skillTarget.profileKind=kind;
+    assert.throws(()=>change('organis',refuse),/checkpoint/);
+  }
+  delete skillTarget.profileKind;
+  set.run(randomUUID(),pinned);
+  assert.throws(()=>change('organis',refuse),/checkpoint/);
+  set.run(deviceId,generateKeyPairSync('ed25519').publicKey.export({format:'der',type:'spki'}).toString('base64'));
+  assert.throws(()=>change('organis',refuse),/checkpoint/);
+  set.run(deviceId,pinned);
+  assert.equal(change('organis',review=>review.digest===digest && review.epoch===1).writer,'organis');
+  const request={writer:'organis',epoch:2,decision:'approved',command:'upgrade',inputDigest:digest};
+  const {attempt,dispatch}=gate.begin(request);
+  assert.equal(dispatch,true);
+  owner.close();
+  pin.close();
+  owner=open(journal);
+  pin=open(witness);
+  gate=resumeCutover(owner,scope,pin);
+  assert.equal(gate.begin(request).dispatch,false);
+  const refresh=()=>{
+    const {epoch,revision}=gate.status();
+    for(const db of [old,current]) db.prepare('UPDATE parity_checkpoint SET epoch=?,revision=?').run(epoch,revision);
+  };
+  refresh();
+  assert.throws(()=>change('legacy',refuse),/checkpoint/);
+  assert.equal(gate.reconcile({...request,attempt,outcome:'not-applied'}),true);
+  refresh();
+  set.run(randomUUID(),pinned);
+  assert.throws(()=>change('legacy',refuse),/checkpoint/);
+  set.run(deviceId,pinned);
+  assert.equal(change('legacy',review=>review.target==='legacy' && review.epoch===2).epoch,3);
+  assert.throws(()=>gate.begin(request),/stale/);
+  assert.equal(gate.begin({...request,writer:'legacy',epoch:3}).dispatch,false);
+  refresh();
+  current.exec('DELETE FROM pack_profile');
+  assert.throws(()=>change('organis',refuse),/checkpoint/);
+  current.exec('DROP TABLE pack_profile');
+  assert.throws(()=>change('organis',refuse),/checkpoint/);
+  current.exec('CREATE TABLE pack_profile(id INTEGER,device TEXT,signer TEXT)');
+  const insert=current.prepare('INSERT INTO pack_profile VALUES (1,?,?)');
+  insert.run(deviceId,pinned);
+  insert.run(deviceId,pinned);
+  assert.throws(()=>change('organis',refuse),/checkpoint/);
+  assert.equal(gate.status().writer,'legacy');
 });

@@ -45,6 +45,18 @@ function control(db, header) {
 
 function skills(db,header,target) {
   check(header.feature==='skills' && header.total===1 && header.hostId===target.deviceId);
+  // Bind the actual CLI configuration, not just a still-valid signed slot.
+  // Only the trusted adapter can select a store-only fixture.
+  const kind=target.profileKind===undefined ? 'cli' : target.profileKind;
+  const profile=db.prepare("SELECT type FROM main.sqlite_schema WHERE name='pack_profile' COLLATE NOCASE").get();
+  if (kind==='store-only') {
+    check(!profile);
+  } else {
+    check(kind==='cli' && profile?.type==='table');
+    const rows=db.prepare('SELECT id,device,signer FROM main.pack_profile LIMIT 2').all();
+    check(rows.length===1 && rows[0].id===1 && rows[0].device===target.deviceId &&
+      rows[0].signer===target.publicKey.export({format:'der',type:'spki'}).toString('base64'));
+  }
   const {manifest,digest}=readSkillSnapshot(db,target);
   check(header.snapshot===digest && header.position===manifest.version);
   const manifestDigest=createHash('sha256').update(JSON.stringify(manifest)).digest('hex');

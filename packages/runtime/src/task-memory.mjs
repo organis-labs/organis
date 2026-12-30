@@ -1,4 +1,4 @@
-import {recallTerms} from './recall.mjs';
+import {recallTerms,validRecallPage} from './recall.mjs';
 import {createHash} from 'node:crypto';
 import { RuntimeError } from './contracts.mjs';
 import { runMemory } from './run-memory.mjs';
@@ -261,8 +261,8 @@ export function taskMemory(db, { realmId, logicalProjectId, hostId } = {}, runti
 
   // Pull only explicitly recorded decisions. Never include raw commands,
   // session handles or paths. Manual selections can target earlier evidence.
-  function recallRows(taskId,selected,query,dismissed,latestFailure) {
-    return readRecallRows(db,binding,taskId,selected,query,dismissed,latestFailure);
+  function recallRows(taskId,selected,query,dismissed,latestFailure,candidatePage) {
+    return readRecallRows(db,binding,taskId,selected,query,dismissed,latestFailure,candidatePage);
   }
 
   // Select the newest matching event per task, even when the latest
@@ -358,10 +358,10 @@ export function inspectHandoffs(db, {realmId,logicalProjectId,position,total}) {
 }
 
 
-export function readRecallRows(db,{realmId,logicalProjectId},taskId,selected,query,dismissed=[],latestFailure=false) {
+export function readRecallRows(db,{realmId,logicalProjectId},taskId,selected,query,dismissed=[],latestFailure=false,candidatePage) {
   const scope={realm:realmId,project:logicalProjectId};
   if (!uuid(taskId) || !list(selected,uuid) || !list(dismissed,uuid) ||
-      typeof latestFailure!=='boolean' || (latestFailure && selected.length) ||
+      !validRecallPage(!selected.length,candidatePage) || typeof latestFailure!=='boolean' || (latestFailure && selected.length) ||
       !db.prepare('SELECT 1 FROM graph_tasks WHERE realm=? AND project=? AND id=?')
         .get(realmId,logicalProjectId,taskId)) throw invalid('Select a linked task and valid events.');
   if (query!==undefined && (typeof query!=='string' || query.length>1024 || !query.isWellFormed()))
@@ -379,7 +379,7 @@ export function readRecallRows(db,{realmId,logicalProjectId},taskId,selected,que
   // Build only a transient list of sequence numbers. Seek the latest
   // decision once per live task instead of once per historical event.
   // Manual selection uses the project/event key and may refer to old rows.
-  const params={...scope,related:JSON.stringify(relatedTasks)};
+  const params={...scope,offset:((candidatePage??1)-1)*256,related:JSON.stringify(relatedTasks)};
   if (selected.length) params.selected=JSON.stringify(selected);
   const positions=selected.length ? `
     SELECT m.seq,m.task FROM task_memory m
@@ -400,7 +400,7 @@ export function readRecallRows(db,{realmId,logicalProjectId},taskId,selected,que
       FROM positions WHERE seq IS NOT NULL
       ${filterHidden ? `AND seq NOT IN (SELECT seq FROM task_memory
         WHERE realm=:realm AND project=:project AND event IN (SELECT value FROM json_each(:dismissed)))` : ''}
-      ORDER BY linked DESC,seq DESC LIMIT 256)
+      ORDER BY linked DESC,seq DESC LIMIT 256 OFFSET :offset)
     SELECT m.task,m.event,m.body,${selected.length || latestFailure ? `EXISTS(
       SELECT 1 FROM task_memory later WHERE later.realm=m.realm AND later.project=m.project
       AND later.task=m.task AND later.seq>m.seq)` : '0'} AS newer

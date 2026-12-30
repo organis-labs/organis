@@ -166,6 +166,14 @@ The default automatic search considers up to 256 summaries, one latest event per
 preferring the current task and up to 255 distinct direct neighbours. Multiple
 edge types to the same task count once, ordered by the newest link. Each
 lookup rebuilds the candidate list from live tasks and event sequence numbers.
+
+For older candidates, repeat the automatic query with `"candidatePage":2`.
+Pages 1–16 each cover up to 256 candidates after dismissals and before keyword
+matching. An empty preview can still have matches on a later page. Each request
+ranks only its own page and applies its own byte budget. Keep the same filters
+and restart at page 1 if tasks or links change. Manual selection by event ID
+does not take a page number.
+
 No additional summary cache or cleanup service is required. Earlier events,
 including those referenced by a branch or merge, stay in the append-only
 journal for manual selection. Orphaned events cannot be recalled by ID.

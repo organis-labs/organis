@@ -6,7 +6,7 @@ import {sessionSnapshot} from './session-directory.mjs';
 import {createHash} from 'node:crypto';
 import {claimSnapshotReader} from './local-claim.mjs';
 import {readParity,readProjectParity} from './cutover-parity.mjs';
-import {recallPreview,validRecallTerms} from './recall.mjs';
+import {recallPreview,validRecallPage,validRecallTerms} from './recall.mjs';
 import {readRecallRows,inspectHandoffs} from './task-memory.mjs';
 import {readSkillSnapshot} from './skill-pack.mjs';
 import {DatabaseSync} from 'node:sqlite';
@@ -254,9 +254,9 @@ export async function readSearchParity(authority,scope,inputs) {
 async function summaryEvidence(authority,scope,{legacy,organis,request}) {
   const {realmId,logicalProjectId,feature}=scope;
   check(feature==='search' && request && Object.keys(request).every(key=>
-    ['taskId','query','byteBudget','automatic','selected','dismissed','matchAll','alternatives','latestFailure'].includes(key)));
-  const {taskId,query,byteBudget,automatic=false,selected=[],dismissed=[],matchAll=false,alternatives=[],latestFailure=false}=request;
-  check(validRecallTerms(automatic,matchAll,alternatives));
+    ['taskId','query','byteBudget','automatic','selected','dismissed','matchAll','alternatives','latestFailure','candidatePage'].includes(key)));
+  const {taskId,query,byteBudget,automatic=false,selected=[],dismissed=[],matchAll=false,alternatives=[],latestFailure=false,candidatePage}=request;
+  check(validRecallPage(automatic,candidatePage) && validRecallTerms(automatic,matchAll,alternatives));
   check(uuid(taskId) && typeof query==='string' && query.trim() && query.isWellFormed() &&
     query.length<=1024 && Number.isSafeInteger(byteBudget) && byteBudget>=2 && byteBudget<=65536 &&
     typeof automatic==='boolean' && typeof latestFailure==='boolean' && (!latestFailure || automatic) && [selected,dismissed].every(ids=>Array.isArray(ids) &&
@@ -264,7 +264,8 @@ async function summaryEvidence(authority,scope,{legacy,organis,request}) {
     (automatic ? !selected.length : selected.length>0));
   const guided=matchAll || alternatives.length>0;
   const fields=[realmId,logicalProjectId,taskId,query,byteBudget,automatic,selected,dismissed];
-  const key=sha(latestFailure ? ['summary-v4',...fields,matchAll,alternatives,true] :
+  const key=sha(candidatePage>1 ? ['summary-v5',...fields,matchAll,alternatives,latestFailure,candidatePage] :
+    latestFailure ? ['summary-v4',...fields,matchAll,alternatives,true] :
     automatic && dismissed.length ? ['summary-v3',...fields,matchAll,alternatives] :
     guided ? ['summary-v2',...fields,matchAll,alternatives] : ['summary-v1',...fields]);
   const {revision,epoch}=authority.status();
@@ -283,7 +284,7 @@ async function summaryEvidence(authority,scope,{legacy,organis,request}) {
         const last=db.prepare('SELECT coalesce(max(seq),0) AS n FROM task_memory WHERE realm=? AND project=?')
           .get(realmId,logicalProjectId).n;
         check(last===h.position);
-        const records=readRecallRows(db,h,taskId,selected,query,dismissed,latestFailure);
+        const records=readRecallRows(db,h,taskId,selected,query,dismissed,latestFailure,candidatePage);
         check(automatic || records.candidates.length===selected.length);
         return {header:h,...records};
       });

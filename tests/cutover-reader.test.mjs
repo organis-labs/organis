@@ -327,9 +327,11 @@ function searchPair(t,mode='automatic') {
   const request={taskId,query:guided?'맥락':'context',byteBudget,automatic,selected,dismissed,
     ...(failure?{latestFailure:true}:{}),...(guided?{matchAll:true,alternatives:['context']}: {})};
   const filtered=dismissed.length && mode!=='old-dismiss';
-  const key=hash([failure?'summary-v4':filtered?'summary-v3':guided?'summary-v2':'summary-v1',project.realmId,project.logicalProjectId,taskId,
-    request.query,byteBudget,automatic,selected,dismissed,...(failure?[false,[],true]:guided?[true,['context']]:filtered?[false,[]]:[])]);
-  const entries=mode==='empty'?[]:!automatic||failure?[old]:dismissed.length?[second]:[current,second];
+  const paged=mode==='paged';
+  if (paged) request.candidatePage=2;
+  const key=hash([paged?'summary-v5':failure?'summary-v4':filtered?'summary-v3':guided?'summary-v2':'summary-v1',project.realmId,project.logicalProjectId,taskId,
+    request.query,byteBudget,automatic,selected,dismissed,...(paged?[false,[],false,2]:failure?[false,[],true]:guided?[true,['context']]:filtered?[false,[]]:[])]);
+  const entries=paged||mode==='empty'?[]:!automatic||failure?[old]:dismissed.length?[second]:[current,second];
   for(const [source,client] of [['organis',db],['legacy',legacy]]) {
     client.prepare("INSERT INTO parity_checkpoint VALUES (?,?,'worker','demo','app','search',1,0,1,?,3)")
       .run(key,source,entries.length);
@@ -738,4 +740,14 @@ test('search refuses drift, reused files, async consent and unresolved dispatch'
   }),/checkpoint|stale/);
   assert.equal(api.unresolved().length,1);
   assert.equal(api.status().writer,'legacy');
+});
+
+test('search checkpoints bind the candidate page and preserve first-page keys',async t=>{
+  const {compare}=searchPair(t,'paged');
+  assert.equal((await compare()).equal,true);
+  for(const candidatePage of [1,3,17]) await assert.rejects(compare({candidatePage}),/checkpoint/);
+  await assert.rejects(compare({latestFailure:true}),/checkpoint/);
+  const standard=searchPair(t,'empty');
+  assert.equal((await standard.compare({candidatePage:1})).equal,true);
+  await assert.rejects(standard.compare({candidatePage:2}),/checkpoint/);
 });

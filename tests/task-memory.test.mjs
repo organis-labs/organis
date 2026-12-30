@@ -383,3 +383,33 @@ test('hidden latest decisions do not crowd out other tasks or revive older decis
   assert.equal(memory.recallRows(id,[earlier.eventId]).candidates[0].superseded,true);
   assert.throws(()=>memory.recallRows(id,[],'needle',[...dismissed,randomUUID()]));
 });
+
+test('automatic recall can reach an older keyword beyond 256 unrelated tasks',async t=>{
+  const {memory,graph,id}=fixture(t);
+  const target=event({goal:'needle'});
+  memory.append(graph.createTask('target').taskId,target);
+  for(let i=0;i<256;i++) memory.append(graph.createTask('other '+i).taskId,event());
+  const {recallProject}=await import('../apps/cli/src/project-recall.mjs');
+  let reads=0;
+  const registry={
+    async projectTasks(_,operation,args) {
+      reads++;
+      return {binding:scope,...memory.recallRows(...args)};
+    },
+    directoryIdentity(){}
+  };
+  const find=options=>recallProject(registry,'fixture',id,{
+    automatic:true,query:'needle',byteBudget:4096,...options
+  });
+  assert.deepEqual(await find(),[]);
+  assert.deepEqual((await find({candidatePage:2})).map(hit=>hit.eventId),[target.eventId]);
+  assert.deepEqual(await find({candidatePage:2,dismissed:[target.eventId]}),[]);
+  assert.deepEqual(await find({candidatePage:16}),[]);
+  const before=reads;
+  for(const candidatePage of [0,-1,1.5,17,'2',null]) {
+    await assert.rejects(find({candidatePage}));
+    assert.throws(()=>memory.recallRows(id,[],'needle',[],false,candidatePage));
+  }
+  await assert.rejects(find({automatic:false,selected:[target.eventId],candidatePage:1}));
+  assert.equal(reads,before);
+});

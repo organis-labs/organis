@@ -4,6 +4,10 @@ const terms = text => new Set(text.normalize('NFKC').toLowerCase().match(/[\p{L}
 export {terms as recallTerms};
 const present = value => typeof value === 'string' && value.trim().length > 0;
 
+export function validRecallPage(automatic,page) {
+  return page===undefined || (automatic===true && Number.isSafeInteger(page) && page>=1 && page<=16);
+}
+
 // Alternatives are explicit, local-only word groups. Never send them to
 // a reader or query expansion adapter, or match a partial alternative.
 export function validRecallTerms(automatic,matchAll,alternatives) {

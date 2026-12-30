@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {mkdtempSync,rmSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {spawnSync} from 'node:child_process';
 import {mobileOutbox} from '../packages/runtime/src/mobile-outbox.mjs';
 
 function setup(t) {
@@ -24,7 +25,7 @@ function setup(t) {
       access.role!=='removed' && (action==='read' || action==='receipt' ||
         (access.role==='writer' && (action==='draft' || access.online))));
   }
-  return {open,connections,access};
+  return {open,connections,access,scope,dir};
 }
 const ack=packet=>({...packet,state:'acknowledged',sequence:23,createdAt:'2026-01-01T00:00:00.000Z'});
 
@@ -88,4 +89,73 @@ test('terminal rejection cannot become an acknowledgement or silently resubmit',
   assert.equal(a.reconcile(denial).state,'rejected');
   assert.throws(()=>a.reconcile(ack(packet)));
   assert.equal(open().take(id),null);
+});
+
+test('a new client discovers drafts after process exit without knowing IDs or sending anything',t=>{
+  const {dir,scope,open,connections,access}=setup(t);
+  const child=spawnSync(process.execPath,['--input-type=module','-e',`
+    import {DatabaseSync} from 'node:sqlite';
+    import {randomUUID} from 'node:crypto';
+    import {mobileOutbox} from './packages/runtime/src/mobile-outbox.mjs';
+    import {generateKeyPair} from 'jose';
+    import {createVault} from '@organis/vault';
+    const scope=JSON.parse(process.argv[2]);
+    const client=mobileOutbox(new DatabaseSync(process.argv[1]),scope,()=>true);
+    const [writer,reader,recovery]=await Promise.all([
+      generateKeyPair('EdDSA'),generateKeyPair('RSA-OAEP-256'),generateKeyPair('RSA-OAEP-256')]);
+    const vault=await createVault({realmId:scope.realmId,logicalProjectId:scope.logicalProjectId,
+      epoch:1,writer:writer.publicKey,devices:[reader.publicKey],recovery:recovery.publicKey});
+    client.draft(randomUUID(),'PRIVATE_FIRST');
+    const interrupted=randomUUID();
+    client.draft(interrupted,'PRIVATE_SECOND');
+    void client.attach(interrupted,vault,1,writer.privateKey,'image/png',Buffer.from('fixture'));
+    process.exit(71);
+  `,join(dir,'mobile.sqlite'),JSON.stringify(scope)],{encoding:'utf8',timeout:10000});
+  assert.equal(child.status,71,child.stderr);
+  access.online=false;
+  const fresh=open();
+  const {items,next}=fresh.drafts();
+  assert.equal(next,null);
+  assert.equal(items.length,2);
+  assert.deepEqual(items.map(row=>row.attachment),[null,'preparing']);
+  for (const item of items) assert.deepEqual(Object.keys(item).sort(),['attachment','commandId']);
+  assert.equal(fresh.status(items[0].commandId).body,'PRIVATE_FIRST');
+  assert.deepEqual(fresh.unresolved(),[]);
+  access.online=true;
+  assert.throws(()=>fresh.take(items[1].commandId));
+  assert.deepEqual(fresh.drafts().items,items);
+  const packet=fresh.take(items[0].commandId);
+  assert.equal(packet.body,'PRIVATE_FIRST');
+  assert.equal(open().take(items[0].commandId),null);
+  assert.deepEqual(fresh.drafts().items,[items[1]]);
+  assert.equal(fresh.cancel(items[1].commandId),null);
+  assert.deepEqual(fresh.drafts(),{items:[],next:null});
+  assert.deepEqual(fresh.unresolved(),[{commandId:packet.commandId,cancelPending:false}]);
+  assert.equal(connections[0].isTransaction,false);
+});
+
+test('draft pages respect scope and current read grants even across a cancelled cursor',t=>{
+  const {open,access,scope,connections}=setup(t);
+  const first=open(),other=open({roomId:randomUUID()});
+  const ids=Array.from({length:5},()=>randomUUID());
+  const foreign=randomUUID();
+  other.draft(foreign,'private');
+  for (const id of ids) first.draft(id,'fixture');
+  for (const key of Object.keys(scope)) assert.deepEqual(open({[key]:randomUUID()}).drafts().items,[]);
+  const page=first.drafts({limit:2});
+  assert.equal(page.next,ids[1]);
+  assert.deepEqual(page.items.map(row=>row.commandId),ids.slice(0,2));
+  first.cancel(page.next);
+  const second=open().drafts({limit:2,after:page.next});
+  assert.deepEqual(second.items.map(row=>row.commandId),ids.slice(2,4));
+  assert.deepEqual(first.drafts({after:second.next}),{items:[{commandId:ids[4],attachment:null}],next:null});
+  for (const after of [foreign,randomUUID(),'bad']) assert.throws(()=>first.drafts({after}));
+  for (const limit of [0,101,1.5,'3']) assert.throws(()=>first.drafts({limit}));
+  const denied=mobileOutbox(connections[0],scope,(_,action,id)=>action==='read' && id!==ids[2]);
+  assert.throws(()=>denied.drafts({limit:1}),/access unavailable/);
+  access.role='removed';
+  assert.throws(()=>first.drafts({after:page.next}),/access unavailable/);
+  access.role='writer';
+  other.revoke();
+  assert.throws(()=>first.drafts(),/access unavailable/);
 });

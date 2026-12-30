@@ -148,3 +148,9 @@ export async function createVault(initial, {authorizeHistory} = {}) {
     },
   });
 }
+
+
+// Explicit opt-in exports. Importing these never opens storage or a transport.
+export {recoveryAuthority,recoveryClient,witnessedRecoveryClient} from './recovery-authority.mjs';
+export {syncStore,backupReader} from './sync.mjs';
+export {collectionPolicy} from './collection-policy.mjs';

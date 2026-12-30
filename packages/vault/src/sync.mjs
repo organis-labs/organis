@@ -1,7 +1,8 @@
+import {bindOperations,MissingBackupObject} from './operations.mjs';
+import {recoveryCommitment,verifyRecoveryIndex,witnessPin} from './recovery-authority.mjs';
 import {refreshVisibility,revision,withdrawn} from './visibility.mjs';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash,webcrypto} from 'node:crypto';
 import {collectionAccess} from './collection-policy.mjs';
-import {createHash} from 'node:crypto';
 import {decodeProtectedHeader} from 'jose';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -40,8 +41,9 @@ async function readBody(response, limit, json = false) {
 
 // Transport is injected, never auto-configured. A committed cursor means all
 // preceding ciphertext was authenticated, opened and durably inserted.
-export function syncStore({db, vault, privateKey, request, policy, authorizeDeletion}) {
+export function syncStore({db, vault, privateKey, request, policy, authorizeDeletion, recoveryTrust, operations}) {
   const space = vault.syncSpace;
+  const monitor=bindOperations(operations,{space,realmId:vault.realmId,logicalProjectId:vault.logicalProjectId});
   requireValid(typeof space === 'string');
   const access = collectionAccess(db,vault,policy);
   db.exec(`CREATE TABLE IF NOT EXISTS vault_visibility (
@@ -60,6 +62,14 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
      PRIMARY KEY(space,seq)) STRICT;
      CREATE TABLE IF NOT EXISTS vault_sent (
      space TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(space,digest)) STRICT`);
+  db.exec(`CREATE TABLE IF NOT EXISTS vault_recovery_heads (
+    space TEXT PRIMARY KEY, length INTEGER NOT NULL, digest TEXT NOT NULL, signer TEXT NOT NULL
+  ) STRICT`);
+  db.exec(`CREATE TABLE IF NOT EXISTS vault_recovery_witnesses (
+    space TEXT PRIMARY KEY, pair TEXT NOT NULL
+  ) STRICT`);
+  const witnesses=db.prepare('SELECT pair FROM vault_recovery_witnesses WHERE space=?');
+  const head=db.prepare('SELECT * FROM vault_recovery_heads WHERE space=?');
   const position = db.prepare(`SELECT max(
     coalesce((SELECT max(seq) FROM vault_inbox WHERE space=?),0),
     coalesce((SELECT max(seq) FROM vault_duplicates WHERE space=?),0)) AS n`);
@@ -73,7 +83,15 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
   }
   const bump=()=>db.prepare(`INSERT INTO vault_visibility VALUES (?,1,NULL)
     ON CONFLICT(space) DO UPDATE SET version=version+1`).run(space);
+  // Another connection may enable timing after the store was opened.
+  // Consume the timestamp in the same transaction as the receipt or withdrawal.
+  function dequeue(id) {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vault_queue_times'").get()) return;
+    return db.prepare('DELETE FROM vault_queue_times WHERE space=? AND digest=? RETURNING CASE WHEN queued BETWEEN 1 AND 9007199254740991 THEN queued END AS queued')
+      .get(space,id)?.queued;
+  }
   function mark(target,marker,envelope=null) {
+    dequeue(target);
     const added=db.prepare('INSERT OR IGNORE INTO vault_withdrawals VALUES (?,?,?,?)')
       .run(space,target,marker,envelope).changes;
     if (added) bump();
@@ -141,7 +159,19 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
     }
     if (added) refreshVisibility(db,space);
   }
-  async function upload(envelope) {
+  function upload(envelope) {
+    if (!monitor) return performUpload(envelope);
+    const finish=monitor.start('upload');
+    const timing={started:Date.now(),queueMs:null};
+    return performUpload(envelope,timing).then(value=>{
+      finish('succeeded',timing.queueMs);
+      return value;
+    },error=>{
+      finish('failed');
+      throw error;
+    });
+  }
+  async function performUpload(envelope,timing) {
     revision(db,space);
     requireValid(typeof envelope === 'string' && envelope.length <= maxEnvelope);
     const header = decodeProtectedHeader(envelope);
@@ -168,6 +198,9 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
       requireValid(!conflict);
       db.prepare('INSERT OR IGNORE INTO vault_receipts VALUES (?,?,?)').run(space,receipt.seq,digest);
       db.prepare('INSERT OR IGNORE INTO vault_sent VALUES (?,?)').run(space,digest);
+      const queued=dequeue(digest);
+      if (timing && Number.isSafeInteger(queued) && queued>0 && queued<=timing.started)
+        timing.queueMs=timing.started-queued;
       db.exec('COMMIT');
     } catch (error) {
       db.exec('ROLLBACK');
@@ -309,9 +342,31 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
     requireValid(revision(db,space)===version && cursor()===digests.length);
     return Object.freeze({version:1,space,digests:Object.freeze(digests)});
   }
+  // The independent authority signs a commitment to the whole ordered log.
+  async function signedRecoveryIndex(key) {
+    const version=revision(db,space);
+    const index=await recoveryIndex();
+    const bytes=await webcrypto.subtle.sign('Ed25519',key,recoveryCommitment(space,index.digests));
+    const signature=Buffer.from(bytes).toString('base64url');
+    access.requireRead();
+    requireValid(revision(db,space)===version && cursor()===index.digests.length);
+    return Object.freeze({...index,signature});
+  }
+
   // Verify the relay prefix from zero even on a resumed restore. A short
   // page may be legitimate. An empty page before the pinned end is not.
-  async function restore(index) {
+  function restore(index) {
+    if (!monitor) return performRestore(index);
+    const finish=monitor.start('recovery');
+    return performRestore(index).then(value=>{
+      finish('succeeded');
+      return value;
+    },error=>{
+      finish(error instanceof MissingBackupObject?'missing':'failed');
+      throw error;
+    });
+  }
+  async function performRestore(index) {
     access.requireRead();
     requireValid(index?.version===1 && index.space===space && Array.isArray(index.digests));
     const digests=Array.from(index.digests);
@@ -321,14 +376,78 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
       requireValid(local.every((digest,i)=>digest===digests[i]));
       return local.length;
     };
-    const pin=hash(JSON.stringify(digests));
+    const signed=recoveryTrust!==undefined;
+    const digest=hash(JSON.stringify(digests));
+    const pair=witnessPin(recoveryTrust,space);
+    const prefix=pair ? 'witnessed:'+pair+':' : 'signed:';
+    const pin=signed ? prefix+digest : digest;
+    const requirePair=()=>{
+      const pinned=witnesses.get(space);
+      requireValid(!pinned || pinned.pair===pair);
+    };
+    requirePair();
+    const signature=index.signature;
+    let signer;
+    if (signed) {
+      signer=await verifyRecoveryIndex(recoveryTrust.publicKey,space,digests,signature);
+      access.requireRead();
+    } else requireValid(signature===undefined);
+    // Enroll trusted keys before the first exchange. A disagreement must
+    // not allow an empty receiver to retry with only the rolled-back peer.
+    const pending=pair ? prefix+'pending' : null;
+    if (pair && !witnesses.get(space)) {
+      db.exec('BEGIN IMMEDIATE');
+      let locked=false;
+      try {
+        requirePair();
+        if (!witnesses.get(space)) {
+          const prior=head.get(space);
+          requireValid(!prior || prior.signer===signer);
+          requireValid(!db.prepare('SELECT restoring FROM vault_visibility WHERE space=?').get(space)?.restoring);
+          db.prepare('INSERT INTO vault_recovery_witnesses VALUES (?,?)').run(space,pair);
+          if (!prior && cursor()===0) {
+            db.prepare(`INSERT INTO vault_visibility VALUES (?,1,?)
+              ON CONFLICT(space) DO UPDATE SET version=version+1,restoring=excluded.restoring`).run(space,pending);
+            locked=true;
+          }
+        }
+        db.exec('COMMIT');
+      } catch(error) { db.exec('ROLLBACK'); throw error; }
+      if (locked) refreshVisibility(db,space);
+    }
+    let confirmed;
+    const refresh=async()=>{
+      if (signed && recoveryTrust.confirm!==undefined) {
+        confirmed=await recoveryTrust.confirm(space);
+        requireValid(typeof confirmed==='function');
+        access.requireRead();
+      }
+    };
+    const current=()=>{
+      if (signed) requireValid((confirmed ? confirmed(space) : recoveryTrust.current(space))===signature);
+    };
+    await refresh();
+    access.requireRead();
+    current();
     let existing;
     db.exec('BEGIN IMMEDIATE');
     try {
+      requirePair();
+      const prior=head.get(space);
+      const active=db.prepare('SELECT restoring FROM vault_visibility WHERE space=?').get(space)?.restoring;
+      if (prior) {
+        requireValid(signed && signer===prior.signer && prior.length>0 && prior.length<=digests.length &&
+          hash(JSON.stringify(digests.slice(0,prior.length)))===prior.digest);
+        requireValid(!active || active===prefix+prior.digest);
+      } else requireValid(!active || active===pin || active===pending);
       existing=matches();
+      current();
+      if (signed) db.prepare(`INSERT INTO vault_recovery_heads VALUES (?,?,?,?)
+        ON CONFLICT(space) DO UPDATE SET length=excluded.length,digest=excluded.digest`)
+        .run(space,digests.length,digest,signer);
       requireValid(db.prepare(`INSERT INTO vault_visibility VALUES (?,1,?)
         ON CONFLICT(space) DO UPDATE SET version=version+1,restoring=excluded.restoring
-        WHERE restoring IS NULL OR restoring=excluded.restoring`).run(space,pin).changes===1);
+        WHERE restoring IS NULL OR restoring=?`).run(space,pin,active ?? pin).changes===1);
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
     refreshVisibility(db,space);
@@ -336,21 +455,26 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
     while (offset<digests.length) {
       const page=(await pageAfter(offset)).slice(0,digests.length-offset);
       requireValid(page.length>0 && page.every(({digest,seq})=>digest===digests[seq-1]));
+      await refresh();
+      current();
       await ingest(page.filter(({seq})=>seq>existing),pin);
       offset+=page.length;
     }
     const counts=await verify(digests,'pull');
+    await refresh();
     access.requireRead();
     db.exec('BEGIN IMMEDIATE');
     try {
+      requirePair();
       requireValid(matches()===digests.length);
+      current();
       requireValid(db.prepare('UPDATE vault_visibility SET restoring=NULL,version=version+1 WHERE space=? AND restoring=?')
         .run(space,pin).changes===1);
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
     return Object.freeze({positions:digests.length,...counts});
   }
-  return Object.freeze({flush,upload,pullPage,cursor,recoveryIndex,restore,withdraw});
+  return Object.freeze({flush,upload,pullPage,cursor,recoveryIndex,signedRecoveryIndex,restore,withdraw});
 }
 
 // Read-only adapter for an independent backup. The caller authenticates the
@@ -372,6 +496,7 @@ export function backupReader(index,readCiphertext) {
     const digest=path.slice(7);
     requireValid(path.startsWith('object/') && allowed.has(digest));
     const envelope=await readCiphertext(digest);
+    if (envelope===undefined || envelope===null) throw new MissingBackupObject();
     requireValid(typeof envelope==='string' && envelope.length<=maxEnvelope && hash(envelope)===digest);
     return new Response(envelope);
   };

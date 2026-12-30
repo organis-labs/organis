@@ -1,3 +1,4 @@
+import {bindOperations} from './operations.mjs';
 import {revision as visibility,watchVisibility,withdrawn} from './visibility.mjs';
 import {collectionAccess} from './collection-policy.mjs';
 import { createHash } from 'node:crypto';
@@ -7,12 +8,17 @@ const hidden = Object.freeze({locked:true, query:'', results:Object.freeze([]), 
 const guard = ok => { if (!ok) throw new Error('Vault unavailable'); };
 
 // Owned by the trusted main process. Never send credentials or allowlists to a renderer.
-export function localSearch({db, projects, authenticate, acquire, render, idleMs=60_000}) {
+export function localSearch({db, projects, authenticate, acquire, render, operations, idleMs=60_000}) {
   guard(Number.isInteger(idleMs) && idleMs>0 && idleMs<=300_000);
   const allowed = new Map();
   for (const {space,realmId,logicalProjectId} of projects) {
     guard([space,realmId,logicalProjectId].every(x=>typeof x==='string' && x.trim()) && !allowed.has(space));
     allowed.set(space,Object.freeze({space,realmId,logicalProjectId}));
+  }
+  if (operations!==undefined) guard(allowed.size===1);
+  const monitor=operations===undefined?undefined:bindOperations(operations,allowed.values().next().value);
+  function show(state) {
+    render(monitor ? {...state,operations:monitor.snapshot()} : state);
   }
   let active, timer, expires=0, revision=0, disposed=false;
   function lock() {
@@ -50,7 +56,10 @@ export function localSearch({db, projects, authenticate, acquire, render, idleMs
     guard(project && !disposed);
     const ticket = revision;
     arm();
-    guard(await authenticate('unlock',project) === true && ticket === revision);
+    let decision;
+    try { decision=await authenticate('unlock',project); }
+    finally { if (ticket===revision) monitor?.decision(decision); }
+    guard(decision===true && ticket===revision);
     const {vault,privateKey,policy} = await acquire(project);
     guard(ticket === revision && Date.now()<expires && privateKey?.type === 'private' && vault.syncSpace===space &&
       vault.realmId===project.realmId && vault.logicalProjectId===project.logicalProjectId);
@@ -61,7 +70,7 @@ export function localSearch({db, projects, authenticate, acquire, render, idleMs
     const stop=watchVisibility(db,space,lock);
     active = {project,vault,privateKey,access,version,unsubscribe(){ unsubscribe?.(); stop(); }};
     arm();
-    render({...hidden,locked:false});
+    show({...hidden,locked:false});
   }
   function* records(space) {
     const exists = name => db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
@@ -102,8 +111,9 @@ export function localSearch({db, projects, authenticate, acquire, render, idleMs
     arm();
     const results = [];
     const needle = query.trim().normalize('NFC').toLowerCase();
-    render({...hidden,locked:false});
+    show({...hidden,locked:false});
     if (!needle) return;
+    const started=performance.now();
     for (const {envelope,ref} of records(project.space)) {
       current(ticket);
       if (ref.kind !== 'record') continue;
@@ -121,14 +131,18 @@ export function localSearch({db, projects, authenticate, acquire, render, idleMs
       } finally { bytes.fill(0); }
     }
     current(ticket);
-    render({locked:false,query,results,preview:null});
+    monitor?.searched(started);
+    show({locked:false,query,results,preview:null});
   }
   async function exportAll() {
     guard(visible());
     const ticket = ++revision;
     current(ticket);
     const {project} = active;
-    guard(await authenticate('export',project) === true);
+    let decision;
+    try { decision=await authenticate('export',project); }
+    finally { if (ticket===revision) monitor?.decision(decision); }
+    guard(decision===true && ticket===revision);
     current(ticket);
     // No plaintext or recipient keys are exported.
     const envelopes = [];
@@ -154,7 +168,7 @@ export function localSearch({db, projects, authenticate, acquire, render, idleMs
 // Inject Electron's trusted main-process APIs. Never substitute renderer claims.
 export function attachMacSearch({powerMonitor,systemPreferences,window, ...settings}) {
   const controller = localSearch({...settings,async authenticate(action) {
-    if (!systemPreferences.canPromptTouchID()) return false;
+    if (!systemPreferences.canPromptTouchID()) return undefined;
     await systemPreferences.promptTouchID(action==='export'
       ? 'export this project’s encrypted records' : 'unlock local project search');
     return true;

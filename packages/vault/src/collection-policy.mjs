@@ -13,7 +13,7 @@ function requirePolicy(ok) {
 
 // Mint in the trusted local process. No policy, grant or device identity comes
 // from an event, relay response, or renderer. Revocation is terminal for a handle.
-export function collectionPolicy({realmId,logicalProjectId,syncSpace,deviceId,grants={}}) {
+export function collectionPolicy({realmId,logicalProjectId,syncSpace,deviceId,grants={},current=()=>true}) {
   requirePolicy([realmId,logicalProjectId,deviceId].every(validId) &&
     (syncSpace === undefined || validId(syncSpace)) && grants && typeof grants === 'object' && !Array.isArray(grants));
   const rights = new Map();
@@ -23,8 +23,15 @@ export function collectionPolicy({realmId,logicalProjectId,syncSpace,deviceId,gr
   }
   let revoked = false;
   const listeners = new Set();
+  function active() {
+    if (!revoked) {
+      try { if (current()!==true) policy.revoke(); }
+      catch { policy.revoke(); }
+    }
+    return !revoked;
+  }
   const policy = Object.freeze({
-    allows(kind,action) { return !revoked && rights.get(kind)?.has(action) === true; },
+    allows(kind,action) { return active() && rights.get(kind)?.has(action) === true; },
     revoke() {
       if (revoked) return;
       revoked = true;
@@ -35,9 +42,9 @@ export function collectionPolicy({realmId,logicalProjectId,syncSpace,deviceId,gr
     },
   });
   policies.set(policy,{realmId,logicalProjectId,syncSpace,deviceId,
-    active:()=>!revoked,
+    active,
     subscribe(fn) {
-      requirePolicy(!revoked);
+      requirePolicy(active());
       listeners.add(fn);
       return () => listeners.delete(fn);
     },
@@ -76,6 +83,7 @@ export function collectionAccess(db,vault,policy) {
   return {
     // Existing bound callers can still observe a blocked queue after revocation.
     // An old unbound handle must never inspect the newly scoped metadata.
+    deviceId:scope?.deviceId,
     requireBound:check,
     requireCurrent,
     allows,

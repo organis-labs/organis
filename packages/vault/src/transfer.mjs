@@ -1,3 +1,4 @@
+import {addAbortListener} from 'node:events';
 // Ephemeral point-to-point handoffs have one recipient and no recovery
 // copy. Both parties obtain a pinned policy outside the transport.
 import {calculateJwkThumbprint,exportJWK,CompactEncrypt,CompactSign,compactDecrypt,compactVerify} from 'jose';
@@ -28,6 +29,10 @@ export function transferChannel({realmId,logicalProjectId,source,target,epoch,wr
   }
   return Object.freeze({
     active:()=>!signal.aborted,
+    onRevoked(listener) {
+      const subscription=addAbortListener(signal,listener);
+      return ()=>subscription[Symbol.dispose]();
+    },
     async seal(text,signingKey) {
       verifyScope(text);
       const encrypted=await new CompactEncrypt(encoder.encode(JSON.stringify([epoch,await recipientId(),text])))

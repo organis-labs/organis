@@ -254,3 +254,20 @@ and still score zero. A structured failure or incomplete literal coverage
 in a brief sets `hold`. Neither style can authorize an action. If a trial
 fails, select a different reviewed local model explicitly and run the same
 fixture again. No automatic retry or external fallback occurs.
+
+## Separate bilingual follow-up set
+
+After testing the original six shuffled cases, evaluate the same compiled
+helper on a second set of six synthetic handoffs. These include a finished
+step alongside a pending step, conditional actions and preservation rules.
+
+```sh
+node scripts/smoke-assigned-summary.mjs "$scratch/guided" --followup
+```
+
+This starts a separate cancellation check and twelve trials. No file or
+custom prompt is accepted. Case IDs ko4–ko6 and en4–en6 identify this set.
+The scorer rejects a mix of original and follow-up evidence. Report both
+sets separately. A sentence can be present but assigned to the wrong role.
+Check each structured mismatch and the brief coverage before interpreting
+the combined hold. These fixtures never authorize a handoff.

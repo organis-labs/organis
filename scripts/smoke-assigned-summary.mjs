@@ -9,11 +9,14 @@ import {join,isAbsolute} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {localClaims,claimControl} from '../packages/runtime/src/local-claim.mjs';
 import {workerBudget} from '../packages/runtime/src/worker-budget.mjs';
-import {compareHoldout,shuffledSamples} from './summary-holdout.mjs';
+import {compareHoldout,shuffledSamples,compareFollowup,followup} from './summary-holdout.mjs';
 
 const hash=data=>createHash('sha256').update(data).digest('hex');
 const executable=process.argv[2];
-assert.ok(process.platform==='darwin' && process.argv.length===3 && isAbsolute(executable));
+const alternate=process.argv.length===4 && process.argv[3]==='--followup';
+assert.ok(process.platform==='darwin' && (process.argv.length===3 || alternate) && isAbsolute(executable));
+const samples=alternate ? followup.map(row=>row.text) : shuffledSamples;
+const compare=alternate ? compareFollowup : compareHoldout;
 const artifact=hash(readFileSync(executable));
 
 async function trial(text,style,cancel=false) {
@@ -104,9 +107,9 @@ async function trial(text,style,cancel=false) {
   }
 }
 
-await trial(shuffledSamples[0],'structured',true);
+await trial(samples[0],'structured',true);
 const rows=[];
-for (const text of shuffledSamples) {
+for (const text of samples) {
   for (const style of ['structured','brief']) rows.push(await trial(text,style));
 }
-console.log(JSON.stringify({cancelledAndSettled:1,settled:rows.length,...compareHoldout(rows)}));
+console.log(JSON.stringify({cancelledAndSettled:1,settled:rows.length,...compare(rows)}));

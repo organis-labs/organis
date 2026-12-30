@@ -157,3 +157,29 @@ test('paired scoring binds both styles to each case and rejects unsafe totals',a
   assert.throws(()=>compareHoldout([rows[2],...rows.slice(1)]));
   assert.throws(()=>compareHoldout([{...rows[0],durationMs:Number.MAX_SAFE_INTEGER},...rows.slice(1)]));
 });
+
+test('follow-up scoring keeps both cohorts separate and flags a swapped restriction', async () => {
+  const {createHash}=await import('node:crypto');
+  const {followup,holdout,compareFollowup,compareHoldout}=await import('../scripts/summary-holdout.mjs');
+  const labels=['Completed check','Remaining blocker','Next action','Restriction'];
+  const trials=cases=>cases.flatMap(({text,facts})=>['brief','structured'].map(style=>({
+    style,summary:style==='brief' ? text : labels.map((label,i)=>'- '+label+': '+facts[i]).join('\n'),
+    evidence:createHash('sha256').update(JSON.stringify([text])).digest('hex'),
+    reviewRequired:true,inputTokens:1,outputTokens:2,durationMs:10
+  })));
+  const rows=trials(followup);
+  const matched=compareFollowup(rows);
+  assert.equal(matched.totals.structured.matched,24);
+  assert.equal(matched.hold,false);
+  assert.equal(matched.reviewRequired,true);
+  assert.throws(()=>compareHoldout(rows));
+  assert.throws(()=>compareFollowup([trials(holdout)[0],...rows.slice(1)]));
+  assert.throws(()=>compareFollowup(rows.slice(1)));
+  rows[1].summary=rows[1].summary.replace(/Next action|Restriction/g,
+    name=>name==='Restriction' ? 'Next action' : 'Restriction');
+  const swapped=compareFollowup(rows);
+  assert.equal(swapped.totals.structured.verbatim,24);
+  assert.equal(swapped.totals.structured.matched,22);
+  assert.equal(swapped.hold,true);
+  assert.deepEqual(swapped.cases[0].structured.mismatches,['next','restriction']);
+});

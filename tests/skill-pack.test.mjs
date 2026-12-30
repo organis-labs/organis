@@ -9,8 +9,18 @@ import { skillPackStore, skillTemplates } from '../packages/runtime/src/skill-pa
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'organis-pack-'));
-  const db = new DatabaseSync(join(dir, 'local.sqlite'));
-  t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
+  // Windows requires every reopened profile and journal to close before removal.
+  const connections = [];
+  const open = filename => {
+    const connection = new DatabaseSync(filename);
+    connections.push(connection);
+    return connection;
+  };
+  t.after(() => {
+    for (const connection of connections) if (connection.isOpen) connection.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const db = open(join(dir, 'local.sqlite'));
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const target = { deviceId: randomUUID(), os: 'linux', tool: 'codex', toolApi: 2, publicKey };
   const store = skillPackStore(db, target);
@@ -25,7 +35,7 @@ function fixture(t) {
     return Buffer.from(JSON.stringify({ manifest, signature }));
   }
   const install = bytes => store.install(store.review(bytes), { approve: () => true, reread: () => bytes });
-  return { dir, db, bundle, store, target, items, install };
+  return { dir, db, bundle, store, target, items, install, open };
 }
 
 test('review and listing are inert, approval is explicit, single-use and device-bound', t => {
@@ -606,7 +616,7 @@ test('a recovered CLI profile must match the independently pinned device and sig
   const {packCommand}=await import('../apps/cli/src/pack.mjs');
   const {cutover,resumeCutover}=await import('../packages/runtime/src/cutover.mjs');
   const {switchOfflineSkills}=await import('../packages/runtime/src/cutover-reader.mjs');
-  const {dir,bundle,target,items}=fixture(t);
+  const {dir,bundle,target,items,open}=fixture(t);
   const profile=join(dir,'profile'), path=join(profile,'packs.sqlite'), file=join(dir,'old.sqlite');
   const selection=join(dir,'bundle.json');
   const pinned=target.publicKey.export({format:'der',type:'spki'}).toString('base64');
@@ -619,11 +629,6 @@ test('a recovered CLI profile must match the independently pinned device and sig
   assert.equal(recovered.installedVersion,1);
   assert.equal(recovered.valid,true);
 
-  const open=filename=>{
-    const db=new DatabaseSync(filename);
-    t.after(()=>{if (db.isOpen) db.close();});
-    return db;
-  };
   const journal=join(dir,'authority.sqlite'), witness=join(dir,'witness.sqlite');
   let owner=open(journal), pin=open(witness);
   const scope={realmId:'fixture',logicalProjectId:'demo',feature:'skills'};

@@ -23,12 +23,16 @@ const schema=`
   CREATE TABLE parity_rows(snapshot TEXT,payload TEXT) STRICT;`;
 function setup(t) {
   const dir=mkdtempSync(join(tmpdir(),'read-parity-'));
-  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const handles=[];
+  t.after(()=>{
+    for (const db of handles.reverse()) db.close();
+    rmSync(dir,{recursive:true,force:true});
+  });
   const store=new Store(dir);
   const legacyFile=join(dir,'legacy.sqlite');
   const legacy=new DatabaseSync(legacyFile);
   const journal=new DatabaseSync(':memory:');
-  t.after(()=>{store.close();legacy.close();journal.close();});
+  handles.push(store,legacy,journal);
   const api=cutover(journal,scope);
   for(const [source,db] of [['organis',store.db],['legacy',legacy]]) {
     db.exec(schema);
@@ -46,7 +50,7 @@ function setup(t) {
     .run(JSON.stringify({id:'one',state:'awaiting_approval',sequence:3}));
   const left=offlineReader(legacyFile,{source:'legacy',hostId:'worker'});
   const right=offlineReader(store.path,{source:'organis',hostId:'worker',nativeControl:true});
-  return {api,store,legacy,legacyFile,dir,left,right,journal,compare:()=>readParity(api,scope,left,right)};
+  return {api,store,legacy,legacyFile,dir,handles,left,right,journal,compare:()=>readParity(api,scope,left,right)};
 }
 
 test('native Store and independent export agree without changing either database',t=>{
@@ -397,10 +401,10 @@ test('summary parity refuses a foreign project header even when both results are
 import {readDirectoryParity,reviewOfflineSearch,switchOfflineSearch} from '../packages/runtime/src/cutover-reader.mjs';
 
 function directoryFixture(t,empty=false) {
-  const {store,legacy,dir}=setup(t);
+  const {store,legacy,dir,handles}=setup(t);
   const journal=new DatabaseSync(':memory:');
   const registry=new DatabaseSync(join(dir,'registry.sqlite'));
-  t.after(()=>{registry.close();journal.close();});
+  handles.push(registry,journal);
   const search={...scope,feature:'search'};
   const authority=cutover(journal,search);
   const digest=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');

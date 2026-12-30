@@ -168,18 +168,22 @@ test('a fresh controller resumes from the completed step only after observed pro
   const script=fileURLToPath(new URL('./fixtures/checkpoint-restart.mjs',import.meta.url));
   const key=generateKeySync('aes',{length:256}).export().toString('base64');
   const run=(mode,exited)=>spawnSync(process.execPath,[script,join(root,'state.sqlite'),mode],
-    {input:JSON.stringify({key,exited}),encoding:'utf8',timeout:10000,windowsHide:true});
+    {input:JSON.stringify({key,exited}),encoding:'utf8',timeout:process.platform==='win32'?30000:10000,windowsHide:true});
   const source=run('source');
+  assert.ifError(source.error);
   assert.equal(source.status,51,source.stderr);
   const attempt=source.stdout;
   assert.match(attempt,/^[0-9a-f-]{36}$/);
   const stale=run('resume','00000000-0000-4000-8000-000000000000');
+  assert.ifError(stale.error);
   assert.equal(stale.status,52,stale.stderr);
   assert.equal(stale.stdout,'');
   const resumed=run('resume',attempt);
+  assert.ifError(resumed.error);
   assert.equal(resumed.status,0,resumed.stderr);
   assert.deepEqual(JSON.parse(resumed.stdout),{start:5,cursor:10,total:55});
   const replay=run('resume',attempt);
+  assert.ifError(replay.error);
   assert.equal(replay.status,0,replay.stderr);
   assert.equal(replay.stdout,'no pending handoff');
 });

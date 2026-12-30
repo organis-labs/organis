@@ -693,7 +693,7 @@ test('a successful first status cannot be reused after the user responds',async 
 });
 
 for (const mode of ['lost','offline','replay']) {
-  test('active status monitoring stops unanswered message consent on '+mode,{timeout:6000},async t=>{
+  test('active status monitoring stops unanswered message consent on '+mode,{timeout:process.platform==='win32'?30000:6000},async t=>{
     const a=await linkedWriter(t),b=await linkedWriter(t,a);
     const keep=setTimeout(()=>{},5000);
     try {
@@ -723,7 +723,7 @@ for (const mode of ['lost','offline','replay']) {
   });
 }
 
-test('closing the writer cancels the outstanding status request without overlapping polls',{timeout:6000},async t=>{
+test('closing the writer cancels the outstanding status request without overlapping polls',{timeout:process.platform==='win32'?30000:6000},async t=>{
   const f=await linkedWriter(t);
   const pending=Promise.withResolvers(),keep=setTimeout(()=>{},5000);
   try {

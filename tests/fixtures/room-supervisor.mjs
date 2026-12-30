@@ -87,9 +87,14 @@ export async function recoveredRoom(t,resumeDrop='') {
     } finally { db.close(); }
     const script=fileURLToPath(new URL('./checkpoint-restart.mjs',import.meta.url));
     const key=generateKeySync('aes',{length:256}).export().toString('base64');
-    const run=(mode,exited,binding=link)=>spawnSync(process.execPath,[script,join(root,'controller.sqlite'),mode],{
-      input:JSON.stringify({key,exited,link:binding}),encoding:'utf8',timeout:10000,windowsHide:true,
-      env:{...process.env,HOME:root,USERPROFILE:root,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:join(root,'empty')}});
+    const run=(mode,exited,binding=link)=>{
+      const result=spawnSync(process.execPath,[script,join(root,'controller.sqlite'),mode],{
+        input:JSON.stringify({key,exited,link:binding}),encoding:'utf8',timeout:process.platform==='win32'?25000:10000,windowsHide:true,
+        env:{...process.env,HOME:root,USERPROFILE:root,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:join(root,'empty')}});
+      if (result.error) throw result.error;
+      assert.equal(result.signal,null);
+      return result;
+    };
     const source=run('source');
     assert.equal(source.status,51,source.stderr);
     const attempt=source.stdout;

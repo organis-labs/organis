@@ -16,12 +16,22 @@ async function setup(t) {
   const project = join(root,'project'), state = join(root,'state');
   mkdirSync(project);
   const registry = new ProjectRegistry(state);
-  t.after(()=>{registry.close();rmSync(root,{recursive:true,force:true});});
+  const stores=[];
+  const openStore=()=>{
+    const store=new Store(state);
+    stores.push(store);
+    return store;
+  };
+  t.after(()=>{
+    for (const store of stores) store.close();
+    registry.close();
+    rmSync(root,{recursive:true,force:true});
+  });
   const {id} = await registry.addProject(project);
   const scope = await registry.bindCheckout(id,randomUUID());
   const {taskId} = await registry.projectTasks(id,'create',['Synthetic']);
   const summary = ()=>registry.projectTasks(id,'summary',[taskId]);
-  return {root,state,project,registry,id,scope,taskId,summary};
+  return {root,state,project,registry,id,scope,taskId,summary,openStore};
 }
 
 test('CLI handoff survives restart without copying inputs or replacing reviewed notes',{timeout:30000},async t=>{
@@ -149,12 +159,11 @@ test('resume requires a current verified assignment and clean matching checkout'
 });
 
 test('handoff checks ownership beyond the last fifty runs on both sides',async t=>{
-  const {registry,id,state,scope,taskId,project}=await setup(t);
+  const {registry,id,state,scope,taskId,project,openStore}=await setup(t);
   const {resumePreview}=await import('../packages/runtime/src/resume-preview.mjs');
   const {reviewTransfer,compareTransfer}=await import('../packages/runtime/src/resume-transfer.mjs');
   execFileSync('git',['init','-q','-b','main',project]);
-  const store=new Store(state);
-  t.after(()=>store.close());
+  const store=openStore();
   const binding={...scope,taskId};
   const add=(status,retained,link=binding)=>{
     const run=randomUUID();
@@ -214,15 +223,14 @@ test('handoff checks ownership beyond the last fifty runs on both sides',async t
 });
 
 test('selected resume checks survive a crowded project without ignoring sibling owners',async t=>{
-  const {root,state,id,taskId,registry,scope,project}=await setup(t);
+  const {root,state,id,taskId,registry,scope,project,openStore}=await setup(t);
   execFileSync('git',['init','-q','-b','main',project]);
   const run=execFileSync(process.execPath,['--import',preload,cli,'run','codex',id,'--executable',
     process.execPath,'--prompt','fixture','--task-id',taskId,'--state-dir',state,'--json','--keep-session'],
     {encoding:'utf8',env:{...process.env,HOME:root,USERPROFILE:root,ORGANIS_TEST_CODEX_SCENARIO:'keep'}});
   const saved=JSON.parse(run.trim().split('\n').at(-1)).run.id;
   const sibling=(await registry.projectTasks(id,'create',['Sibling'])).taskId;
-  const store=new Store(state);
-  t.after(()=>store.close());
+  const store=openStore();
   const add=(task,status)=>store.tx(()=>{
     const key=randomUUID();
     store.run('INSERT INTO runs(id,task_id,attempt_id,mode,state,ownership_retained) VALUES(?,?,?,?,?,0)',

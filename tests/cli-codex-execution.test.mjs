@@ -27,7 +27,18 @@ async function waitForApproval(query, id, signal) {
 
 async function setup(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'organis-codex-cli-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const children = new Map();
+  t.after(async () => {
+    // A CLI awaiting approval can handle SIGTERM without exiting. Keep its
+    // temporary database alive until the owned child has actually closed.
+    await Promise.all(Array.from(children, async ([child, closed]) => {
+      const running = () => child.exitCode === null && child.signalCode === null;
+      if (running()) child.kill();
+      const deadline = setTimeout(() => { if (running()) child.kill('SIGKILL'); }, 1000);
+      try { await closed; } finally { clearTimeout(deadline); }
+    }));
+    await rm(root, { recursive: true, force: true });
+  });
   const state = path.join(root, 'state');
   const project = path.join(root, 'project');
   await mkdir(project);
@@ -42,7 +53,8 @@ async function setup(t) {
       stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true
     });
     const closed = once(child, 'close');
-    t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+    children.set(child, closed);
+    child.once('close', () => children.delete(child));
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
     const next = async () => {
       const line = await lines.next();

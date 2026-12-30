@@ -460,6 +460,11 @@ of the configured currency and near-limit account windows. An unknown
 account reset stays unknown. For available quotes the CLI shows estimated
 job usage (`units`), the model units left after the job (`remaining`) and
 the remaining budget in millionths (`funds`). A zero balance is valid.
+When at most 10% would remain, `nearLimits` identifies usage, paid cost,
+or both. For a rejected quote, `shortfall` shows how many additional
+units and millionths would be needed under the current limits. Zero means
+that limit alone would allow the task. If either deficit exceeds safe
+integer precision the review omits both amounts and retains the rejection.
 Expired rows omit these figures. An expired account block still suppresses
 alternatives until a fresh review, even if another quote has a later expiry.
 A missing or future review timestamp, a deadline

@@ -37,6 +37,19 @@ export function modelReport(review,json=false,now=Date.now()) {
       check(timestamp(resetAt) && resetAt>=expires);
       status.resetAt=resetAt;
     }
+    if (row.shortfall!==undefined) {
+      const {units,micros}=row.shortfall ?? {};
+      check(amount(units) && amount(micros) &&
+        (reason==='quota' ? units>0 : reason==='cost' && units===0 && micros>0));
+      status.shortfall={units,micros};
+    }
+    if (row.nearLimits!==undefined) {
+      const limits=row.nearLimits;
+      check(reason==='available' && status.resetAt!==undefined && Array.isArray(limits) &&
+        limits.length>=1 && limits.length<=2 && new Set(limits).size===limits.length &&
+        limits.every(key=>key==='usage' || (key==='cost' && status.micros>0)));
+      status.nearLimits=[...limits];
+    }
     if (row.accountWindows!==undefined) {
       check(Array.isArray(row.accountWindows) && row.accountWindows.length<=2);
       const names=new Set();
@@ -68,6 +81,9 @@ export function modelReport(review,json=false,now=Date.now()) {
       parts.push('job usage '+row.units+' units','after job '+row.remaining+' units remaining',
         row.funds+' micros remaining');
     }
+    if (row.shortfall?.units) parts.push('short by '+row.shortfall.units+' units');
+    if (row.shortfall?.micros) parts.push('short by '+row.shortfall.micros+' micros');
+    if (row.nearLimits) parts.push('10% or less remaining: '+row.nearLimits.join(', '));
     if (row.resetAt!==undefined) parts.push('model reset '+utc(row.resetAt));
     if (row.expires!==undefined) parts.push('review expires '+utc(row.expires));
     lines.push(parts.join(' | '));

@@ -1402,3 +1402,31 @@ test('an expired account veto cannot uncover a different suggestion in the same 
     assert.doesNotMatch(modelReport(review,false,now),/Alternatives requiring/);
   }
 });
+
+test('model review distinguishes both shortfalls and identifies the specific near limits',async t=>{
+  const {modelReport}=await import('../apps/cli/src/model-report.mjs');
+  const {api,state,connections}=setup(t);
+  state.policy={allowed:true,paid:true};
+  api.record(job,measurement);
+  for (const model of ['usage','cost','both','over','room']) train(api,model);
+  const review=api.reviewModels({...job,micros:30},device,{...quota,used:95,usedMicros:190},[
+    option('usage',90),option('cost',1,180),option('both',90,180),option('over',1,201),option('room',89,179)
+  ]);
+  const show=now=>JSON.parse(modelReport(review,true,now));
+  const result=show(state.time);
+  assert.deepEqual(result.models.map(row=>row.nearLimits),[undefined,['usage'],['cost'],['usage','cost'],undefined,undefined]);
+  assert.deepEqual(result.models[0].shortfall,{units:5,micros:20});
+  assert.deepEqual(result.models[4].shortfall,{units:0,micros:1});
+  assert.deepEqual(result.alternatives,['usage','cost','both','room']);
+  const text=modelReport(review,false,state.time);
+  assert.match(text,/short by 5 units .*short by 20 micros/);
+  assert.match(text,/10% or less remaining: usage, cost/);
+  assert.ok(show(review.models[0].expires).models.every(row=>!row.nearLimits && !row.shortfall));
+  for (const [index,change] of [[0,{shortfall:{units:0,micros:1}}],[1,{nearLimits:['other']}],
+    [2,{nearLimits:['cost','cost']}],[4,{shortfall:{units:0,micros:-1}}]]) {
+    const invalid=structuredClone(review);
+    Object.assign(invalid.models[index],change);
+    assert.throws(()=>modelReport(invalid,true,state.time),{code:'INVALID_ARGUMENT'});
+  }
+  assert.equal(connections[0].prepare('SELECT count(*) n FROM worker_reservation').get().n,0);
+});

@@ -375,7 +375,15 @@ export function workerBudget(db,{now=Date.now,authorize,readPlan,readExclusive})
     const funds=amount(quota.limitMicros)-amount(quota.usedMicros)-spent.micros-micros;
     const warning={resetAt:quota.resetAt,options:['wait','review-alternatives'],...accountState.advisory};
     const expires=Math.min(amount(time+30_000),charge.expires ?? Infinity,validUntil,quota.resetAt,device.at+30_000,quota.at+30_000);
-    if (remaining<0 || funds<0) return decision(remaining<0?'quota':'cost',null,preview?{...warning,expires}:warning);
+    if (remaining<0 || funds<0) {
+      const details=preview ? {...warning,expires} : warning;
+      // An overdrawn quote may exceed safe integer precision. Keep the
+      // refusal but do not display an approximate deficit as an exact one.
+      if (preview && Number.isSafeInteger(remaining) && Number.isSafeInteger(funds)) {
+        details.shortfall={units:Math.max(0,-remaining),micros:Math.max(0,-funds)};
+      }
+      return decision(remaining<0?'quota':'cost',null,details);
+    }
     if (held) {
       const checked=amount(now());
       if (checked<time || checked>=held.expires || checked>=validUntil || !planner.valid(grant)) return decision('stale');
@@ -393,7 +401,11 @@ export function workerBudget(db,{now=Date.now,authorize,readPlan,readExclusive})
     }
     const checked=amount(now());
     if (checked<time || expires<=checked || !planner.valid(grant)) return decision('stale');
-    const near=remaining<=quota.limit/10 || (micros>0 && funds<=quota.limitMicros/10);
+    const nearLimits=[];
+    if (remaining<=quota.limit/10) nearLimits.push('usage');
+    if (micros>0 && funds<=quota.limitMicros/10) nearLimits.push('cost');
+    const near=nearLimits.length>0;
+    if (preview && near) warning.nearLimits=nearLimits;
     if (preview) {
       preview.scope=lock.scope;
       return decision('available',null,{expires,remaining,funds,...accountState.advisory,...(near?warning:{})});

@@ -261,7 +261,13 @@ Switching projects closes the panel. Sibling checkouts have separate inboxes.
 In Desktop, select a linked project, enter a checkout-relative folder under
 **Recent work** and choose **View folder history**. The CLI equivalent is
 `organis project brief <registration-id> src/feature --json`. Use `.` for the
-whole checkout. The tree lists the local AGENTS.md and CLAUDE.md files at
+whole checkout. From inside the selected checkout, run
+`organis project brief <registration-id> --here --json` to use the physical
+working directory instead of typing a relative path. Use the same directory
+for `--review` and `--open`. The CLI refuses a directory outside that checkout
+and never selects another registration automatically.
+
+The tree lists the local AGENTS.md and CLAUDE.md files at
 each level from root to folder. It neither reads their contents nor searches
 siblings. Use the separate guidance command for global and area-level paths.
 

@@ -1,3 +1,5 @@
+import { realpathSync, statSync } from 'node:fs';
+import { sep } from 'node:path';
 import { withGuidance } from '../../../packages/runtime/src/resume-preview.mjs';
 import { previewTask } from '../../../packages/runtime/src/handoff.mjs';
 import { locateGuidance } from '../../../packages/runtime/src/guidance.mjs';
@@ -29,6 +31,35 @@ async function handoffInput(label = "Handoff", {raw = false, reviewMatrix = fals
   catch { throw new RuntimeError('INVALID_ARGUMENT', 'Invalid ' + label.toLowerCase() + ' JSON.'); }
 }
 
+// Resolve only within the explicitly selected checkout. Never fall back to
+// the root or search other registrations when the working directory moves.
+function currentFolder(workspace) {
+  try {
+    const cwd = realpathSync.native('.');
+    // path.win32.relative folds case even for case-sensitive directories.
+    const prefix = workspace.endsWith(sep) ? workspace : workspace + sep;
+    const info = statSync('.', { bigint: true });
+    if (info.isDirectory() && info.ino !== 0n && (cwd === workspace || cwd.startsWith(prefix))) {
+      const folder = cwd === workspace ? '.' : cwd.slice(prefix.length).split(sep).join('/');
+      return { folder, dev: info.dev, ino: info.ino };
+    }
+  } catch { /* Do not expose host paths in CLI errors. */ }
+  throw new RuntimeError('INVALID_ARGUMENT', 'Run --here inside the selected checkout.');
+}
+
+async function currentBrief(registry, id, read) {
+  const target = await registry.codexTarget(id);
+  const before = currentFolder(target.workspace);
+  const result = await read(before.folder);
+  const latest = await registry.codexTarget(id);
+  const after = currentFolder(latest.workspace);
+  if (target.workspace !== latest.workspace || target.fileId !== latest.fileId ||
+      before.folder !== after.folder || before.dev !== after.dev || before.ino !== after.ino) {
+    throw new RuntimeError('INVALID_ARGUMENT', 'Working directory changed. Refresh folder history.');
+  }
+  return result;
+}
+
 export async function projectCommand([command, ...args]) {
   if (command === 'github') {
     const { githubProjectCommand } = await import('./github-project.mjs');
@@ -44,7 +75,7 @@ export async function projectCommand([command, ...args]) {
       'state-dir': { type: 'string' }, json: { type: 'boolean' },
       ...(['rename-device','pair-device','retire-device','reregister-device'].includes(command)
         ? {generation:{type:'string'}} : {}),
-      ...(command === 'brief' ? {review:{type:'boolean'},open:{type:'boolean'}} : {}),
+      ...(command === 'brief' ? {here:{type:'boolean'},review:{type:'boolean'},open:{type:'boolean'}} : {}),
       ...(command === 'guidance' ? {diagnose:{type:'boolean'}} : {}),
       ...(['review-transfer','compare-transfer','resume-preview'].includes(command) ? {'selected-patch':{type:'boolean'}} : {}),
       ...(command === 'review-transfer' ? {'return-to-event':{type:'string'},'include-unresolved':{type:'boolean'}} : {}),
@@ -57,6 +88,7 @@ export async function projectCommand([command, ...args]) {
   const options = tokens.filter(token => token.kind === 'option').map(token => token.name);
   const wrongCount = command === 'worktrees' ? !parsed.positionals.length
     : command === 'guidance' ? parsed.positionals.length < 3
+    : command === 'brief' && values.here ? parsed.positionals.length !== 1
     : parsed.positionals.length !== signatures[command];
   if (wrongCount || new Set(options).size !== options.length || values['state-dir'] === '') {
     throw new RuntimeError('INVALID_ARGUMENT', 'Use organis project --help for commands and required arguments.');
@@ -178,8 +210,11 @@ export async function projectCommand([command, ...args]) {
       'unlink-checkout': () => registry.unlinkCheckout(first, second),
       sessions: () => registry.projectTasks(first,'sessions',[search]),
       history: () => registry.taskPreview(first),
-      brief: () => values.review || values.open
-        ? registry.reviewFolder(first,second,selectedHandoff) : registry.folderBrief(first,second),
+      brief: () => {
+        const read = folder => values.review || values.open
+          ? registry.reviewFolder(first,folder,selectedHandoff) : registry.folderBrief(first,folder);
+        return values.here ? currentBrief(registry, first, read) : read(second);
+      },
       devices: () => registry.realmDevices(first),
       'register-device': () => registry.realmDevices(first,'register',[second,third,fourth]),
       'rename-device': () => registry.realmDevices(first,'rename',[second,third,generation]),

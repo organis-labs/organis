@@ -103,6 +103,7 @@ Usage:
   organis project sessions <registration-id>
       Read {"query":"text","limit":100} on stdin. Find local Codex session IDs and task titles.
   organis project brief <registration-id> <relative-folder>  Show parent guides and recorded handoffs. Use . for root.
+  organis project brief <registration-id> --here  Use the current folder inside that checkout.
     --review includes folder and stamp. With --open pipe {folder,stamp,taskId,eventId} from that review.
   organis project recall <registration-id> <task-id>
       Read {query,byteBudget,selected:[eventId]} on stdin. Set automatic:true instead of selected

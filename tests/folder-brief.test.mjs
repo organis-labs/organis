@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {mkdtempSync,mkdirSync,writeFileSync,linkSync,symlinkSync,rmSync} from 'node:fs';
-import {join} from 'node:path';
+import {join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {ProjectRegistry} from '../packages/runtime/src/projects.mjs';
 
@@ -22,7 +22,10 @@ async function fixture(t) {
     eventId:randomUUID(),status:'completed',goal:'fixture',decision,rationale:'fixture',
     files,verification:{command:'PRIVATE_COMMAND',result:'pass'},unresolved:[],
     next:['review changes'],commit:'a'.repeat(40),changes:'clean'}]);
-  return {repo,root,create,record,open:(folder,selection)=>registry.folderBrief(id,folder,selection),brief:folder=>registry.folderBrief(id,folder),
+  return {repo,root,create,record,
+    here:(cwd,args=[],input)=>spawnSync(process.execPath,[resolve('apps/cli/src/main.mjs'),'project','brief',id,
+      '--here','--state-dir',state,'--json',...args],{cwd,input,encoding:'utf8',timeout:12000}),
+    open:(folder,selection)=>registry.folderBrief(id,folder,selection),brief:folder=>registry.folderBrief(id,folder),
     cli:(folder,args=[],input)=>execFileSync(process.execPath,['apps/cli/src/main.mjs','project','brief',id,
       folder,'--state-dir',state,'--json',...args],{input,stdio:'pipe',encoding:'utf8',timeout:12000})};
 }
@@ -202,4 +205,45 @@ test('folder review tracks guide metadata only along the selected ancestry',asyn
   mkdirSync(join(repo,'sibling'));
   writeFileSync(join(repo,'sibling','AGENTS.md'),'PRIVATE_SIBLING');
   assert.equal(JSON.parse(show(current.stamp)).decision,'handoff');
+});
+
+test('brief --here reviews the physical current folder and rechecks it when opening',async t=>{
+  const {repo,root,create,record,here,cli}=await fixture(t);
+  const nested=join(repo,'src','feature');
+  writeFileSync(join(repo,'AGENTS.md'),'PRIVATE_GUIDE');
+  const taskId=await create('Feature');
+  const {eventId}=await record(taskId,['src/feature/a.ts','elsewhere/b.ts'],'decision');
+  await record(await create('PRIVATE_TITLE'),['src/sibling.ts'],'unrelated');
+  const review=here(nested,['--review']);
+  assert.equal(review.status,0,review.stderr);
+  const {folder,stamp}=JSON.parse(review.stdout);
+  assert.equal(folder,'src/feature');
+  assert.doesNotMatch(review.stdout,/PRIVATE|elsewhere/);
+  assert.deepEqual(JSON.parse(here(repo).stdout),JSON.parse(cli('.')));
+  const input=JSON.stringify({taskId,eventId,folder,stamp});
+  const detail=here(nested,['--open'],input);
+  assert.equal(detail.status,0,detail.stderr);
+  assert.deepEqual(JSON.parse(detail.stdout).files,['src/feature/a.ts']);
+  // On a case-sensitive volume a different checkout may differ only in case.
+  const alternate=join(root,'REPO');
+  let distinct=true;
+  try { mkdirSync(alternate); }
+  catch (error) { if (error.code!=='EEXIST') throw error; distinct=false; }
+  if (distinct) {
+    const denied=here(alternate);
+    assert.equal(denied.status,2);
+    assert.equal(denied.stdout,'');
+  }
+  const sibling=repo+'-other';
+  mkdirSync(sibling);
+  for(const result of [here(root),here(sibling),here(repo,['--open'],input),here(nested,['.']),here(repo,['--here'])]){
+    assert.equal(result.status,2);
+    assert.equal(JSON.parse(result.stderr).code,'INVALID_ARGUMENT');
+    assert.equal(result.stdout,'');
+    assert.doesNotMatch(result.stderr,/PRIVATE|folder-brief-|decision/);
+  }
+  writeFileSync(join(nested,'CLAUDE.md'),'PRIVATE_NEW');
+  assert.equal(here(nested,['--open'],input).status,2);
+  mkdirSync(join(nested,'.git'));
+  assert.equal(here(nested).status,2);
 });

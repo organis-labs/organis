@@ -58,13 +58,38 @@ function readBundle(bytes, publicKey) {
 
 // Local simulation. The host supplies a trusted public key and a private
 // target descriptor. The package cannot select a device or grant permissions.
-export function skillPackStore(db, { deviceId, os, tool, toolApi, publicKey }) {
+function validateTarget({ deviceId, os, tool, toolApi, publicKey }) {
   requirePack(typeof deviceId === 'string' &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(deviceId));
   requirePack(platforms.includes(os) && tools.includes(tool) && revision(toolApi));
   requirePack(publicKey?.type === 'public' && publicKey.asymmetricKeyType === 'ed25519');
+}
+
+// Called inside a caller-owned read transaction. No schema setup or writes.
+// Only the fixture pack is supported. Unknown slots cannot be silently omitted.
+export function readSkillSnapshot(db, { deviceId, os, tool, toolApi, publicKey }) {
+  validateTarget({ deviceId, os, tool, toolApi, publicKey });
+  requirePack(db.isTransaction, 'A consistent read snapshot is required.');
+  const slots = db.prepare(`SELECT id,bundle FROM pack_slots
+    WHERE device=? AND tool=? LIMIT 2`).all(deviceId,tool);
+  const rows = db.prepare(`SELECT pack,id,content FROM pack_items
+    WHERE device=? AND tool=? LIMIT ?`).all(deviceId,tool,Object.keys(skillTemplates).length+1);
+  requirePack(slots.length > 0, 'No skill pack installed.');
+  requirePack(slots.length === 1 && slots[0].id === 'review-basics', 'Unexpected skill inventory.');
+  const current = readBundle(Buffer.from(slots[0].bundle),publicKey);
+  const {manifest} = current;
+  requirePack(manifest.tool === tool && manifest.os.includes(os) && manifest.minToolApi <= toolApi,
+    'Incompatible skill pack.');
+  requirePack(rows.length === manifest.items.length && manifest.items.every(item =>
+    rows.some(row => row.pack === manifest.id && row.id === item.id && row.content === item.content)),
+    'Installed items differ from the signed package.');
+  return Object.freeze(current);
+}
+
+export function skillPackStore(db, { deviceId, os, tool, toolApi, publicKey }) {
+  validateTarget({ deviceId, os, tool, toolApi, publicKey });
   const target = Object.freeze({ deviceId, os, tool, toolApi });
-  const reviewed = new WeakSet();
+  const reviewed = new WeakMap();
   const used = new WeakSet();
   db.exec(`
     CREATE TABLE IF NOT EXISTS pack_slots (
@@ -81,33 +106,82 @@ export function skillPackStore(db, { deviceId, os, tool, toolApi, publicKey }) {
   const items = db.prepare('SELECT id,content FROM pack_items WHERE device=? AND tool=? AND pack=? ORDER BY id');
   function installed(id) {
     const row = slot.get(deviceId, tool, id);
-    return row && readBundle(Buffer.from(row.bundle), publicKey);
+    if (!row) return null;
+    const bundle = readBundle(Buffer.from(row.bundle), publicKey);
+    requirePack(bundle.manifest.id === id && bundle.manifest.tool === tool, 'Misplaced skill pack.');
+    return bundle;
+  }
+
+  // Never mix a signed slot from one revision with rows from another.
+  function snapshot() {
+    const id = 'review-basics';
+    requirePack(!db.prepare(`SELECT 1 FROM pack_slots WHERE device=? AND tool=? AND id<>?
+      UNION ALL SELECT 1 FROM pack_items WHERE device=? AND tool=? AND pack<>? LIMIT 1`)
+      .get(deviceId,tool,id,deviceId,tool,id), 'Unexpected skill inventory.');
+    const current = installed(id);
+    const rows = items.all(deviceId,tool,id);
+    return { current, projection: hash(JSON.stringify(rows)),
+      actual: new Map(rows.map(row => [row.id, row.content])) };
+  }
+
+  function readSnapshot() {
+    db.exec('BEGIN');
+    try {
+      const state = snapshot();
+      db.exec('COMMIT');
+      return state;
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function describe({ current, actual }) {
+    const applied = [], missing = [], changed = [];
+    for (const { id, content } of current?.manifest.items ?? []) {
+      if (!actual.has(id)) missing.push(id);
+      else if (actual.get(id) !== content) changed.push(id);
+      else applied.push(id);
+      actual.delete(id);
+    }
+    const compatible = current ? current.manifest.os.includes(os) && current.manifest.minToolApi <= toolApi : null;
+    return Object.freeze({ id: 'review-basics', tool, installedVersion: current?.manifest.version ?? null,
+      compatible, applied: Object.freeze(applied), missing: Object.freeze(missing),
+      changed: Object.freeze(changed), unexpectedCount: actual.size });
   }
 
   function review(bytes) {
     const { manifest, digest } = readBundle(bytes, publicKey);
     requirePack(manifest.os.includes(os) && manifest.tool === tool && manifest.minToolApi <= toolApi,
       'Incompatible skill pack.');
-    const current = installed(manifest.id);
-    const addedPermissions = manifest.permissions.filter(p => !current?.manifest.permissions.includes(p));
-    const ticket = Object.freeze({ target, manifest, digest, previous: current?.digest ?? null,
-      addedPermissions: Object.freeze(addedPermissions) });
-    reviewed.add(ticket);
+    const state = readSnapshot();
+    const addedPermissions = manifest.permissions.filter(p => !state.current?.manifest.permissions.includes(p));
+    const ticket = Object.freeze({ target, manifest, digest, previous: state.current?.digest ?? null,
+      current: describe(state), addedPermissions: Object.freeze(addedPermissions) });
+    // The projection may contain private local names. Keep its fingerprint
+    // in process, off the ticket and out of all user-facing reports.
+    reviewed.set(ticket, state.projection);
     return ticket;
   }
 
-  function report(ticket) {
-    requirePack(reviewed.has(ticket), 'Wrong device review.');
+  function compare(ticket, { current, actual }) {
     const { manifest, digest } = ticket;
-    const current = installed(manifest.id);
-    const actual = new Map(items.all(deviceId, tool, manifest.id).map(row => [row.id, row.content]));
     const applied = [], missing = [];
     for (const { id, content } of manifest.items) {
       (current?.digest === digest && actual.get(id) === content ? applied : missing).push(id);
       actual.delete(id);
     }
     return { deviceId, tool, id: manifest.id, version: manifest.version,
-      installedVersion: current?.manifest.version ?? null, applied, missing, unexpected: [...actual.keys()] };
+      installedVersion: current?.manifest.version ?? null, applied, missing, unexpectedCount: actual.size };
+  }
+
+  function report(ticket) {
+    requirePack(reviewed.has(ticket), 'Wrong device review.');
+    return compare(ticket, readSnapshot());
+  }
+
+  function inventory() {
+    return describe(readSnapshot());
   }
 
   function install(ticket, { approve, reread }) {
@@ -123,16 +197,16 @@ export function skillPackStore(db, { deviceId, os, tool, toolApi, publicKey }) {
     requirePack(readBundle(copy, publicKey).digest === digest, 'Package changed after review.');
     db.exec('BEGIN IMMEDIATE');
     try {
-      const current = installed(manifest.id);
-      requirePack((current?.digest ?? null) === previous, 'Installation changed after review.');
+      const { current, projection } = snapshot();
+      requirePack((current?.digest ?? null) === previous && reviewed.get(ticket) === projection, 'Installation changed after review.');
       requirePack(!current || manifest.version > current.manifest.version, 'Stale skill pack version.');
       db.prepare(`INSERT INTO pack_slots VALUES (?,?,?,?)
         ON CONFLICT(device,tool,id) DO UPDATE SET bundle=excluded.bundle`).run(...key, copy);
       db.prepare('DELETE FROM pack_items WHERE device=? AND tool=? AND pack=?').run(...key);
       const write = db.prepare('INSERT INTO pack_items VALUES (?,?,?,?,?)');
       for (const item of manifest.items) write.run(...key, item.id, item.content);
-      const result = report(ticket);
-      requirePack(!result.missing.length && !result.unexpected.length, 'Incomplete installation.');
+      const result = compare(ticket, snapshot());
+      requirePack(!result.missing.length && !result.unexpectedCount, 'Incomplete installation.');
       db.exec('COMMIT');
       return result;
     } catch (error) {
@@ -140,5 +214,18 @@ export function skillPackStore(db, { deviceId, os, tool, toolApi, publicKey }) {
       throw error;
     }
   }
-  return Object.freeze({ review, report, install });
+  // Use only authenticated bytes from the current slot, never the potentially
+  // damaged projection. Keep one read snapshot for all comparisons.
+  function selected() {
+    db.exec('BEGIN');
+    try {
+      const current = readSkillSnapshot(db,{...target,publicKey});
+      db.exec('COMMIT');
+      return current;
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  return Object.freeze({ review, report, install, inventory, selected });
 }

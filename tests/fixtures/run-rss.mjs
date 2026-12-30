@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {existsSync,readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
@@ -46,13 +47,25 @@ try {
   }
   const watcher=budget.watchRun(lease,attempt,runtime,run.id,250);
   assert.throws(()=>budget.watchRun(lease,attempt,runtime,run.id,250),/budget/);
+  // Windows can attach console helpers. Wait for both actual fixture children
+  // before counting samples, so helpers cannot substitute for missing workers.
+  const markers=[0,1].map(i=>join(workspace,'.rss-ready-'+i));
+  for(let i=0;i<100 && !markers.every(file=>existsSync(file));i++) await delay(100);
+  const pids=markers.map(file=>Number(readFileSync(file,'utf8')));
+  assert.equal(new Set(pids).size,2);
+  const baseline=watcher.status().samples;
   for(let i=0;i<180;i++) {
-    if (watcher.status().latest?.descendants===3 && watcher.status().samples>=2) break;
+    if (watcher.status().latest?.descendants>=3 && watcher.status().samples>=baseline+2) break;
     await delay(100);
   }
   const {latest:sample,samples}=watcher.status();
-  assert.ok(samples>=2);
-  assert.equal(sample?.descendants,3);
+  assert.ok(samples>=baseline+2);
+  for (const pid of pids) {
+    assert.ok(Number.isSafeInteger(pid) && pid>0);
+    process.kill(pid,0);
+  }
+  if (process.platform==='win32') assert.ok(sample.descendants>=3 && sample.descendants<=6);
+  else assert.equal(sample.descendants,3);
   assert.ok(sample.peakMiB>1 && sample.reservedMiB===sample.peakMiB);
   assert.deepEqual(Object.keys(sample).sort(),['descendants','peakMiB','reservedMiB']);
   await assert.rejects(budget.sampleRun(lease,'wrong',runtime,run.id),/budget/);
@@ -65,7 +78,7 @@ try {
   for(let i=0;i<60 && !watcher.status().stopped;i++) await delay(100);
   assert.equal(watcher.status().stopped,true);
   assert.equal(budget.predict(job).samples,20);
-  console.log('measured three descendants');
+  console.log('measured the provider and both children');
 } finally {
   await runtime.close();
   registry.close();

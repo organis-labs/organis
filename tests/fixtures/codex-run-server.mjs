@@ -1,4 +1,5 @@
 
+import {writeFileSync} from 'node:fs';
 import {spawn} from 'node:child_process';
 import { createInterface } from 'node:readline';
 
@@ -75,8 +76,11 @@ if (operation === '--version') {
         if (scenario==='memory-tree') {
           // A variable provider subtree. Both children stop on IPC disconnect.
           for (let i=0;i<2;i++) {
-            const child=spawn(process.execPath,['-e',"process.on('disconnect',()=>process.exit(0));process.on('message',()=>{});"],
+            const child=spawn(process.execPath,['-e',"process.on('disconnect',()=>process.exit(0));process.on('message',()=>{});process.send('ready');"],
               {stdio:['ignore','ignore','ignore','ipc'],windowsHide:true});
+            child.once('message',message=>{
+              if (message==='ready') writeFileSync('.rss-ready-'+i,String(child.pid));
+            });
             input.once('close',()=>child.disconnect());
           }
         }

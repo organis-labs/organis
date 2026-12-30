@@ -21,7 +21,7 @@ try {
 export function windowsBootTicks(systemRoot,execute=execFileSync) {
   if (systemRoot?.toLowerCase()!==root.toLowerCase()) throw Error('Unknown system root');
   const output=execute(home+'\\powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-Command',script],{
-    encoding:'utf8',timeout:5000,maxBuffer:512,windowsHide:true,shell:false,
+    encoding:'utf8',timeout:15000,maxBuffer:512,windowsHide:true,shell:false,
     stdio:['ignore','pipe','ignore'],cwd:system,
     env:{SystemRoot:root,WINDIR:root,SystemDrive:'C:',PATH:system,PSModulePath:home+'\\Modules'}
   });

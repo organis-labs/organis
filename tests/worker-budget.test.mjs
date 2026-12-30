@@ -392,7 +392,8 @@ for (const revoked of [true,false]) test(`exclusive launch and orphan recovery (
   const owner=guarded(db,state,()=>inventory);
   const {lease}=owner.assign(job,[device],quota);
   claimControl(db,device.id).enroll('local');
-  const claims=localClaims(db,{target:device.id,controller:'local',generation:1,now:()=>state.time,
+  // Both clocks follow this fixture's synthetic 900 ms approval window.
+  const claims=localClaims(db,{target:device.id,controller:'local',generation:1,now:()=>state.time,elapsed:()=>state.time,
     permitted:()=>true,verifyExit:()=>true});
   const request={task:job.task,command:'run',controller:'local',requester:'local',artifact:'checked',
     target:device.id,args:[],expires:1000};

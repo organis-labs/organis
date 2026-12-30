@@ -10,6 +10,7 @@ test('boot probe uses the system PowerShell with an isolated environment and ret
     assert.deepEqual(args.slice(0,-1),['-NoLogo','-NoProfile','-NonInteractive','-Command']);
     assert.match(args.at(-1),/SELECT LastBootUpTime FROM Win32_OperatingSystem/);
     assert.equal(options.shell,false);
+    assert.equal(options.timeout,15000);
     assert.equal(options.cwd,root+'\\System32');
     assert.deepEqual(options.env,{SystemRoot:root,WINDIR:root,SystemDrive:'C:',PATH:root+'\\System32',
       PSModulePath:root+'\\System32\\WindowsPowerShell\\v1.0\\Modules'});

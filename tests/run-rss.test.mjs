@@ -31,5 +31,5 @@ test('the owning Codex runtime charges a synthetic server and its two subprocess
       cwd:root,timeout:50000,windowsHide:true,env:{...process.env,HOME:root,USERPROFILE:root,
         CODEX_HOME:join(root,'unused'),GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:join(root,'empty'),
         ORGANIS_TEST_CODEX_SCENARIO:'memory-tree'}});
-    assert.equal(stdout.trim(),'measured three descendants');
+    assert.equal(stdout.trim(),'measured the provider and both children');
   });

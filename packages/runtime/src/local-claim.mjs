@@ -2,6 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 
 import {execFileSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
+import {windowsBootTicks} from './windows-boot.mjs';
 
 // The trusted local process cannot survive a normal reboot. Cache only a
 // digest after successful observation, never a network-provided identifier.
@@ -17,19 +18,7 @@ function bootDigest(target) {
       } else if (process.platform==='linux') {
         token=readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim();
       } else if (process.platform==='win32') {
-        const root=String.raw`C:\Windows`;
-        check(process.env.SystemRoot?.toLowerCase()===root.toLowerCase());
-        const system=root+'\\System32', home=system+'\\WindowsPowerShell\\v1.0';
-        const script=String.raw`
-$ErrorActionPreference='Stop'
-$PSModuleAutoLoadingPreference='None'
-Import-Module "$PSHOME\Modules\CimCmdlets\CimCmdlets.psd1" -ErrorAction Stop
-$os=@(Get-CimInstance -ClassName Win32_OperatingSystem -Property LastBootUpTime)
-if ($os.Count -ne 1) { throw 'Unknown boot' }
-[Console]::WriteLine($os[0].LastBootUpTime.ToUniversalTime().Ticks)
-`;
-        token=execFileSync(home+'\\powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-Command',script],
-          {...options,cwd:system,env:{SystemRoot:root,WINDIR:root,PATH:system,PSModulePath:home+'\\Modules'}}).trim();
+        token=windowsBootTicks(process.env.SystemRoot);
       }
       check(typeof token==='string' && (process.platform==='win32'
         ? /^[1-9][0-9]{17}$/.test(token)

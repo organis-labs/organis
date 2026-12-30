@@ -98,13 +98,12 @@ async function readTree(parent,child,signal) {
     const command=[
       "$ErrorActionPreference='Stop'",
       "$PSModuleAutoLoadingPreference='None'",
-      'Import-Module "$PSHOME\\Modules\\CimCmdlets\\CimCmdlets.psd1"',
-      '$rows=Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,WorkingSetSize -Filter "ProcessId='+
-        parent+' OR ProcessId='+child+'"',
+      '$rows=([wmisearcher]"SELECT ProcessId,ParentProcessId,WorkingSetSize FROM Win32_Process WHERE ProcessId='+
+        parent+' OR ProcessId='+child+'").Get()',
       'foreach ($row in $rows) { [Console]::WriteLine("{0} {1} {2}",$row.ProcessId,$row.ParentProcessId,$row.WorkingSetSize) }'
     ].join(';');
     result=await execute(home+'\\powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-Command',command],
-      {...options,cwd:system,env:{SystemRoot:root,WINDIR:root,PATH:system,PSModulePath:home+'\\Modules'}});
+      {...options,cwd:system,env:{SystemRoot:root,WINDIR:root,SystemDrive:'C:',PATH:system,PSModulePath:home+'\\Modules'}});
   } else {
     if (!['darwin','linux'].includes(process.platform)) throw Error();
     result=await execute('/bin/ps',['-p',parent+','+child,'-o','pid=,ppid=,rss='],

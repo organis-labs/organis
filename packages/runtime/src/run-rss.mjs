@@ -45,26 +45,25 @@ async function windowsRows(root,options) {
   const script=String.raw`
 $ErrorActionPreference='Stop'
 $PSModuleAutoLoadingPreference='None'
-Import-Module "$PSHOME\Modules\CimCmdlets\CimCmdlets.psd1"
 $ids=@([uint32]${root})
 $layer=$ids
 for ($depth=0; $layer.Count; $depth++) {
   if ($depth -ge 16) { throw 'depth' }
   $filter=($layer.ForEach({ "ParentProcessId=$_" }) -join ' OR ')
-  $rows=@(Get-CimInstance -ClassName Win32_Process -Filter $filter -Property ProcessId)
+  $rows=@(([wmisearcher]"SELECT ProcessId FROM Win32_Process WHERE $filter").Get())
   if ($ids.Count+$rows.Count -gt 128) { throw 'size' }
   $layer=@($rows.ForEach({ $_.ProcessId }))
   $ids+=$layer
 }
 $filter="ProcessId=${root} OR "+($ids.ForEach({ "ParentProcessId=$_" }) -join ' OR ')
-$rows=@(Get-CimInstance -ClassName Win32_Process -Filter $filter -Property ProcessId,ParentProcessId,WorkingSetSize)
+$rows=@(([wmisearcher]"SELECT ProcessId,ParentProcessId,WorkingSetSize FROM Win32_Process WHERE $filter").Get())
 if ($rows.Count -ne $ids.Count) { throw 'changed' }
 foreach ($item in $rows) {
   if ($ids -notcontains $item.ProcessId) { throw 'changed' }
   [Console]::WriteLine("{0} {1} {2}",$item.ProcessId,$item.ParentProcessId,$item.WorkingSetSize)
 }`;
   const {stdout,stderr}=await execute(home+'\\powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-Command',script],
-    {...options,cwd:system,env:{SystemRoot:systemRoot,WINDIR:systemRoot,PATH:system,PSModulePath:home+'\\Modules'}});
+    {...options,cwd:system,env:{SystemRoot:systemRoot,WINDIR:systemRoot,SystemDrive:'C:',PATH:system,PSModulePath:home+'\\Modules'}});
   check(!stderr);
   return {stdout};
 }

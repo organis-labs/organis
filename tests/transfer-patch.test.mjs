@@ -53,6 +53,13 @@ test('selected tracked changes survive encrypted delivery to a new checkout with
   assert.equal((await capturePatch(restored.checkout,names)).changes,changes);
 });
 
+test('metadata failures identify the Git step without revealing checkout paths or stderr',async t=>{
+  const {source,names,git}=await setup(t);
+  git(source,'symbolic-ref','HEAD','refs/heads/missing');
+  await assert.rejects(capturePatch(source,names),error=>
+    /^Cannot verify the local Git checkout\. \(rev-parse, [0-9]+\)$/.test(error.message));
+});
+
 test('partial selections, untracked files, hard links and staged changes cannot be sent',async t=>{
   const {source,root,names,send,git}=await setup(t);
   await assert.rejects(capturePatch(source,[names[0]]));

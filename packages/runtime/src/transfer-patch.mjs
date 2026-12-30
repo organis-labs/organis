@@ -4,10 +4,12 @@ import {execFile} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {constants} from 'node:fs';
 import {lstat,mkdtemp,open,realpath,rm} from 'node:fs/promises';
-import {devNull} from 'node:os';
 import path from 'node:path';
 import {indexCoverage,checkoutRoots} from './worktrees.mjs';
 
+// Git for Windows expects NUL for configuration, not Node's device namespace
+// path. Use Git's absolute disabled hook path, never a checkout-relative name.
+const emptyConfig=process.platform==='win32'?'NUL':'/dev/null';
 const limit=65536;
 const hex=value=>typeof value==='string' && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(value);
 const uuid=value=>typeof value==='string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
@@ -20,11 +22,12 @@ function git(cwd,args,input) {
     ? ['-c','core.fileMode=true'] : [];
   return new Promise((resolve,reject)=>{
     const child=execFile('git',['--no-optional-locks','--literal-pathspecs','-c','core.fsmonitor=false',
-      '-c','core.autocrlf=false','-c','core.hooksPath='+devNull,'-c','protocol.allow=never',
+      '-c','core.autocrlf=false','-c','core.hooksPath=/dev/null','-c','protocol.allow=never',
       '-c','protocol.file.allow=always',...mode,...args],{cwd,timeout:30000,maxBuffer:16*1024*1024,
-      windowsHide:true,encoding:'buffer',env:{...env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:devNull,
+      windowsHide:true,encoding:'buffer',env:{...env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:emptyConfig,
         GIT_TERMINAL_PROMPT:'0',GIT_NO_LAZY_FETCH:'1'}},(err,out)=>{
-        if (err) return reject(Error('Cannot verify the local Git checkout.'));
+        // Only the fixed subcommand and numeric exit status are safe to report.
+        if (err) return reject(Error(`Cannot verify the local Git checkout. (${args[0]}, ${Number.isInteger(err.code)?err.code:'unavailable'})`));
         try { resolve(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(out)); }
         catch { reject(Error('Expected UTF-8 Git metadata.')); }
       });

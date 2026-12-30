@@ -341,3 +341,41 @@ test('patch delivery and restore reject approval withdrawn inside the last permi
   await assert.rejects(receive(packet,{},withdrawAt(3)),/patch permissions/);
   assert.deepEqual(readdirSync(root),before);
 });
+
+test('selected-patch comparison keeps the full review byte budget after JSON escaping',async t=>{
+  const {source,root,names,commit,changes}=await setup(t);
+  const state=join(root,'local-state');
+  const registry=new ProjectRegistry(state);
+  const binding=await (async()=>{
+    try { return await registry.bindCheckout((await registry.addProject(source)).id,id()); }
+    finally { registry.close(); }
+  })();
+  const ticket={command:id(),realmId:binding.realmId,logicalProjectId:binding.logicalProjectId,
+    taskId:id(),eventId:id(),source:id(),sourceCheckout:id(),target:binding.hostId,
+    checkout:binding.checkoutId,generation:1,provider:'codex',commit,changes,
+    goal:'PRIVATE fixture 검증',next:Array(8).fill('"'.repeat(4000)),expires:Date.now()+300000};
+  ticket.next.push('x'.repeat(65536-Buffer.byteLength(JSON.stringify(ticket))-3));
+  const document=JSON.stringify(ticket);
+  assert.equal(Buffer.byteLength(document),65536);
+  const run=input=>spawnSync(process.execPath,['apps/cli/src/main.mjs','project','compare-transfer',
+    binding.registrationId,'--state-dir',state,'--selected-patch','--json'],{input,encoding:'utf8'});
+  const wrapper=JSON.stringify({paths:names,document});
+  assert.ok(Buffer.byteLength(wrapper)>120000);
+  const result=run(wrapper);
+  assert.equal(result.status,0,result.stderr);
+  const review=JSON.parse(result.stdout);
+  assert.equal(review.comparison,'same-changes');
+  assert.equal(review.writeAllowed,false);
+  assert.ok(review.blockers.includes('authenticate-source'));
+  assert.doesNotMatch(result.stdout+result.stderr,/PRIVATE|selected text/);
+  for (const input of [
+    JSON.stringify({paths:names,document:document+' '}),
+    JSON.stringify({paths:['a'.repeat(65536)],document:'PRIVATE'}),
+    wrapper+' '.repeat(193*1024+1-Buffer.byteLength(wrapper))
+  ]) {
+    const denied=run(input);
+    assert.equal(denied.status,2,denied.stderr);
+    assert.equal(denied.stdout,'');
+    assert.doesNotMatch(denied.stderr,/PRIVATE|selected text/);
+  }
+});

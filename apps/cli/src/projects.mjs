@@ -6,15 +6,18 @@ import { parseArgs } from 'node:util';
 import { RuntimeError } from '../../../packages/runtime/src/contracts.mjs';
 import { discoverProjects, ProjectRegistry } from '../../../packages/runtime/src/projects.mjs';
 
-async function handoffInput(label = "Handoff", {raw = false, reviewMatrix = false} = {}) {
+async function handoffInput(label = "Handoff", {raw = false, reviewMatrix = false, patchComparison = false} = {}) {
   if (process.stdin.isTTY) throw new RuntimeError('INVALID_ARGUMENT', 'Pipe one JSON event on stdin.');
-  const limit = reviewMatrix ? 4 * 1024 * 1024 : raw ? 65538 : 65536;
+  // A compact wrapper can double the reviewed bytes through escaping.
+  // Reserve 64 KiB for the paths and 1 KiB for the outer JSON framing.
+  const kib = reviewMatrix ? 4096 : patchComparison ? 193 : 64;
+  const limit = kib * 1024 + (raw ? 2 : 0);
   const chunks = [];
   let size = 0;
   for await (const chunk of process.stdin) {
     size += chunk.length;
     if (size > limit) {
-      const unit = reviewMatrix ? '4 MiB' : '64 KiB';
+      const unit = reviewMatrix ? '4 MiB' : kib + ' KiB';
       throw new RuntimeError('INVALID_ARGUMENT', label + ' exceeds ' + unit + '.');
     }
     chunks.push(chunk);
@@ -100,12 +103,17 @@ export async function projectCommand([command, ...args]) {
   // Avoid keeping a checkout snapshot alive while waiting for pipe input.
   let patchPaths, incoming;
   if (command==='patch-digest' || values['selected-patch']) {
-    const selection=await handoffInput('Patch selection');
     const compare=command==='compare-transfer';
+    const selection=await handoffInput('Patch selection', {patchComparison:compare});
     if (!Array.isArray(selection?.paths) || !selection.paths.length ||
         Object.keys(selection).length!==(compare?2:1) ||
         (compare && typeof selection.document!=='string')) {
       throw new RuntimeError('INVALID_ARGUMENT','Supply selected paths and, for comparison only, the exact review string.');
+    }
+    if (compare && (Buffer.byteLength(selection.document)>65536 ||
+        !selection.paths.every(path=>typeof path==='string') ||
+        Buffer.byteLength(JSON.stringify({paths:selection.paths}))>65536)) {
+      throw new RuntimeError('INVALID_ARGUMENT','Review document and path selection must each fit 64 KiB.');
     }
     patchPaths=selection.paths;
     incoming=selection.document;

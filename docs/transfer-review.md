@@ -271,7 +271,11 @@ pipe `{"paths":["file.txt"]}` on stdin. The source event must already record
 the matching change digest. For `project compare-transfer --selected-patch`,
 pipe a JSON object with the independently chosen local `paths` array and
 `document` containing the exact review string without the terminal newline.
-The input limit is 64 KiB including JSON escaping. Both commands read local
+The exact review string and compact `{"paths":[...]}` selection each have
+a separate 64 KiB UTF-8 limit. Only the combined comparison wrapper can
+use up to 193 KiB to accommodate JSON escaping and framing. Use compact
+JSON. Do not reformat the document or include its terminal newline.
+Both commands read local
 changes without sending or applying files. A `same-changes` result describes
 content only. Resolve other blockers and obtain separate approval.
 

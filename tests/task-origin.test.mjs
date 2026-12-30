@@ -70,3 +70,33 @@ test('merge preserves both event references, checks patches and rolls back rejec
   assert.equal(cli('derive-task',[],input).duplicate,true);
   assert.throws(()=>cli('derive-task',[],{...input,decision:'changed'}));
 });
+
+test('lineage preserves both historical selections through a diamond without leaking notes',t=>{
+  const {cli,record,project}=fixture(t);
+  const root=cli('new-task',['private-title']).taskId;
+  assert.throws(()=>cli('lineage',[root]));
+  const first=record(root,'private-goal');
+  const second=record(root,'later');
+  function derive(parents) {
+    const eventId=randomUUID();
+    const {taskId}=cli('derive-task',[],{title:'private-title',eventId,parents,
+      decision:'private-decision',rationale:'reviewed',next:['verify']});
+    return {taskId,eventId};
+  }
+  const left=derive([first]),right=derive([second]);
+  const joined=derive([left,right]);
+  const tip=record(joined.taskId,'new tip');
+  const report=cli('lineage',[joined.taskId]);
+  assert.deepEqual(report,{taskId:joined.taskId,writeAllowed:false,tasks:[
+    {taskId:joined.taskId,latestEventId:tip.eventId,originEventId:joined.eventId,
+      parents:[{...left,isLatest:true},{...right,isLatest:true}]},
+    {taskId:left.taskId,latestEventId:left.eventId,originEventId:left.eventId,
+      parents:[{...first,isLatest:false}]},
+    {taskId:right.taskId,latestEventId:right.eventId,originEventId:right.eventId,
+      parents:[{...second,isLatest:true}]},
+    {taskId:root,latestEventId:second.eventId,originEventId:null,parents:[]}
+  ]});
+  assert.throws(()=>cli('lineage',[randomUUID()]));
+  assert.deepEqual(cli('lineage',[joined.taskId]),report);
+  assert.deepEqual(readdirSync(project),[]);
+});

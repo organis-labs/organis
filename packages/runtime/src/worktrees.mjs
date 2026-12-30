@@ -13,7 +13,7 @@ async function git(cwd, ...args) {
     '--no-optional-locks', '-c', 'core.fsmonitor=false', ...args
   ], {
     cwd, env: { ...env, GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' },
-    timeout: 10000, maxBuffer: 1024 * 1024, windowsHide: true
+    timeout: 10000, maxBuffer: (args[0] === 'ls-files' ? 32 : 1) * 1024 * 1024, windowsHide: true
   });
   return stdout;
 }
@@ -25,12 +25,34 @@ export async function checkoutRoots(directory) {
   return { checkout: await realpath(top), commonDir: await realpath(common) };
 }
 
+// A clean status can omit tracked paths. Inspect only the local index, never
+// descend into submodules or look up paths named by a received document.
+export async function indexCoverage(directory) {
+  try {
+    const rows = await git(directory, 'ls-files', '-v', '--stage', '-z');
+    if (!rows) return 'complete';
+    if (!rows.endsWith('\0')) return 'unknown';
+    for (const entry of rows.slice(0, -1).split('\0')) {
+      // Only ordinary stage-zero entries. Lowercase tags indicate
+      // assume-unchanged, S indicates skip-worktree, 160000 is a gitlink.
+      if (!/^H (100644|100755|120000) [a-f0-9]{40}(?:[a-f0-9]{24})? 0\t/.test(entry)) {
+        return 'incomplete';
+      }
+    }
+    return 'complete';
+  } catch {
+    return 'unknown';
+  }
+}
+
 async function inspect(directory) {
   const marker = await lstat(path.join(directory, '.git'));
   if (!marker.isDirectory() && !marker.isFile()) throw new Error();
   const { checkout, commonDir } = await checkoutRoots(directory);
   if (checkout !== directory) throw new Error();
-  const status = await git(directory, 'status', '--porcelain=v2', '--branch', '-z', '--ignore-submodules=all');
+  // Local core.fileMode=false must not hide executable changes during handoff.
+  const mode = process.platform === 'win32' ? [] : ['-c', 'core.fileMode=true'];
+  const status = await git(directory, ...mode, 'status', '--porcelain=v2', '--branch', '-z', '--ignore-submodules=all', '--untracked-files=normal');
   const records = status.split('\0').filter(Boolean);
   const oid = records.find(line => line.startsWith('# branch.oid '))?.slice(13);
   const head = records.find(line => line.startsWith('# branch.head '))?.slice(14);

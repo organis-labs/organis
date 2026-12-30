@@ -9,6 +9,12 @@ function text(value) {
     value.trim() === value && value.isWellFormed() && !/[\x00-\x1f\x7f]/.test(value));
   return value;
 }
+// Older callers address only the first enrollment. Never infer a replacement
+// generation by reading the current row when a delayed action arrives.
+function generationOf(value = 1) {
+  check(Number.isSafeInteger(value) && value > 0);
+  return value;
+}
 function names(values = []) {
   check(Array.isArray(values) && values.length <= 128);
   return [...new Set(Array.from(values,text))].sort();
@@ -70,26 +76,26 @@ export function fleet(db, {realmId, controllerId, now = Date.now, staleMs = 6000
     check(inserted.changes === 1);
     return {deviceId,generation:1};
   }
-  function rename(deviceId,label) {
+  function rename(deviceId,label,expectedGeneration) {
     check(db.prepare(`UPDATE fleet_devices SET label=? WHERE realm=? AND controller=? AND deviceId=?
-      AND state<>'retired'`).run(text(label),...scope,text(deviceId)).changes === 1);
+      AND generation=? AND state<>'retired'`).run(text(label),...scope,text(deviceId),generationOf(expectedGeneration)).changes === 1);
   }
-  function pair(deviceId) {
+  function pair(deviceId,expectedGeneration) {
     check(db.prepare(`UPDATE fleet_devices SET state='paired' WHERE realm=? AND controller=?
-      AND deviceId=? AND state='registered'`).run(...scope,text(deviceId)).changes === 1);
+      AND deviceId=? AND generation=? AND state='registered'`).run(...scope,text(deviceId),generationOf(expectedGeneration)).changes === 1);
   }
-  function retire(deviceId) {
+  function retire(deviceId,expectedGeneration) {
     atomic(()=>{
       check(db.prepare(`UPDATE fleet_devices SET state='retired', connection=NULL, observation=NULL
-        WHERE realm=? AND controller=? AND deviceId=? AND state<>'retired'`)
-        .run(...scope,text(deviceId)).changes === 1);
+        WHERE realm=? AND controller=? AND deviceId=? AND generation=? AND state<>'retired'`)
+        .run(...scope,text(deviceId),generationOf(expectedGeneration)).changes === 1);
       // A lost device is not evidence that its process stopped. Preserve the last reported state.
     });
   }
-  function reregister(deviceId) {
+  function reregister(deviceId,expectedGeneration) {
     const row = db.prepare(`UPDATE fleet_devices SET state='registered',generation=generation+1,
-      lastSeen=NULL,sequence=0 WHERE realm=? AND controller=? AND deviceId=? AND state='retired'
-      RETURNING generation`).get(...scope,text(deviceId));
+      lastSeen=NULL,sequence=0 WHERE realm=? AND controller=? AND deviceId=? AND state='retired' AND generation=? AND generation<9007199254740991
+      RETURNING generation`).get(...scope,text(deviceId),generationOf(expectedGeneration));
     check(row);
     return {deviceId,generation:row.generation};
   }
@@ -109,8 +115,8 @@ export function fleet(db, {realmId, controllerId, now = Date.now, staleMs = 6000
     const connection = randomUUID();
     const row = db.prepare(`UPDATE fleet_devices SET connection=?,observation=NULL,sequence=0
       WHERE realm=? AND controller=? AND deviceId=? AND state='paired'
-        AND generation=coalesce(?,generation) RETURNING generation`)
-      .get(connection,...scope,text(deviceId),expectedGeneration ?? null);
+        AND generation=? RETURNING generation`)
+      .get(connection,...scope,text(deviceId),generationOf(expectedGeneration));
     if (!row) throw deny();
     const handle=Object.freeze({
       report({sequence, connected, listener = false, permissionReady = false, version = null,
@@ -138,7 +144,7 @@ export function fleet(db, {realmId, controllerId, now = Date.now, staleMs = 6000
     atomic(()=>{
       const target = device.get(...scope,text(deviceId));
       if (target?.state !== 'paired' ||
-          (expectedGeneration!==undefined && expectedGeneration!==target.generation)) throw deny();
+          generationOf(expectedGeneration)!==target.generation) throw deny();
       const old = task.get(...scope,text(taskId));
       if (old) {
         check(old.deviceId === deviceId && old.generation === target.generation && old.parentTaskId === parentTaskId);
@@ -172,8 +178,15 @@ export function fleet(db, {realmId, controllerId, now = Date.now, staleMs = 6000
             tools:obs?.tools ?? [],models:obs?.models ?? [],skills:obs?.skills ?? [],
             permissions:obs?.permissions ?? []};
         });
+      // A new enrollment cannot attest to an earlier process, even under the same ID.
+      const enrollment = new Map(devices.map(d=>[d.deviceId,d]));
       const tasks = db.prepare(`SELECT deviceId,generation,taskId,parentTaskId,state,failure,updatedAt
-        FROM fleet_tasks WHERE realm=? AND controller=? ORDER BY updatedAt,rowid`).all(...scope).map(row=>({...row}));
+        FROM fleet_tasks WHERE realm=? AND controller=? ORDER BY updatedAt,rowid`).all(...scope).map(row=>{
+          const owner=enrollment.get(row.deviceId);
+          const deviceStatus=!owner ? 'unknown' :
+            owner.generation===row.generation ? owner.status : 'previous-enrollment';
+          return {...row,deviceStatus};
+        });
       return {realmId,controllerId,devices,tasks};
     });
   }

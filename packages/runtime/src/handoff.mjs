@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { groupWorktrees } from './worktrees.mjs';
+import { groupWorktrees, indexCoverage } from './worktrees.mjs';
 import { RuntimeError } from './contracts.mjs';
 
 const limit = 256 * 1024;
@@ -111,14 +111,29 @@ export async function readHandoff(checkout) {
   return { state: 'available', current, journal: recent };
 }
 
-export async function previewTask(directory) {
+export async function inspectCheckout(directory,patchPaths) {
   const { groups } = await groupWorktrees([directory]);
   if (!groups.length) throw new RuntimeError('INVALID_ARGUMENT', 'Cannot inspect the selected Git checkout.');
   const [checkout] = groups[0].checkouts;
+  if (checkout.dirty && patchPaths!==undefined) {
+    // Explicit, locally approved paths only. Keep contents out of the preview.
+    const {capturePatch}=await import('./transfer-patch.mjs');
+    const patch=await capturePatch(checkout.path,patchPaths);
+    if (patch.commit!==checkout.commit) throw new RuntimeError('INVALID_ARGUMENT','Checkout changed.');
+    checkout.changes=patch.changes;
+  } else if (!checkout.dirty) {
+    const coverage = await indexCoverage(checkout.path);
+    if (coverage !== 'complete') checkout.incompleteIndex = true;
+  }
+  return checkout;
+}
+
+export async function previewTask(directory,patchPaths) {
+  const checkout = await inspectCheckout(directory,patchPaths);
   const handoff = await readHandoff(checkout.path);
   const record = handoff.current;
   let comparison = 'unknown';
-  if (checkout.dirty || (record?.state === 'v1' && record.changes !== 'clean')) {
+  if (checkout.incompleteIndex || checkout.dirty || (record?.state === 'v1' && record.changes !== 'clean')) {
     comparison = 'transfer-required';
   } else if (record?.state === 'v1' && checkout.commit) {
     comparison = checkout.commit === record.commit ? 'same-commit' : 'different-commit';

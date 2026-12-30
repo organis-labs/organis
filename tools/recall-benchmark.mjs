@@ -53,7 +53,9 @@ export function syntheticTokens(input) {
   return input.match(/[\p{L}\p{N}]+|[^\s]/gu)?.length ?? 0;
 }
 
-export async function benchmark() {
+// Optional caller annotations are evaluated separately from the default.
+export async function benchmark({guided=false,followTask=false}={}) {
+  if (followTask && !guided) throw new Error('Task context requires --guided');
   const budget=210, repeats=20;
   let view;
   const searcher=recallPreview({...scope,readers,signal:new AbortController().signal,
@@ -70,6 +72,11 @@ export async function benchmark() {
     }
     metrics.baselineTokens+=syntheticTokens(JSON.stringify(view));
     const options={query,relatedTasks,budget,automatic:true};
+    if (guided) {
+      options.matchAll=true;
+      options.followTask=followTask;
+      if (query==='인쇄 대기열') options.alternatives=['printer queue'];
+    }
     await searcher.search(options);
     const output=JSON.stringify(view);
     for (let i=0;i<repeats;i++) {
@@ -94,7 +101,7 @@ export async function benchmark() {
   times.sort((a,b)=>a-b);
   const savedTokens=metrics.baselineTokens-metrics.returnedTokens;
   return {
-    dataset:'synthetic-incidents-v1',cases:details,events:ids.length,budget,
+    dataset:'synthetic-incidents-v1',guided,followTask,cases:details,events:ids.length,budget,
     tokenUnit:'Unicode letter/number runs and individual non-whitespace symbols in JSON',
     ...metrics,hitRate:metrics.hits/metrics.answerable,
     recall:metrics.truePositives/metrics.positives,
@@ -105,4 +112,4 @@ export async function benchmark() {
   };
 }
 
-if (import.meta.main) console.log(JSON.stringify(await benchmark(),null,2));
+if (import.meta.main) console.log(JSON.stringify(await benchmark({guided:process.argv.includes('--guided'),followTask:process.argv.includes('--follow-task')}),null,2));

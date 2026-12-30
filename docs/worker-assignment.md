@@ -273,9 +273,13 @@ loopback processes.
    `replicaSweepFailed` event for maintenance failures. The next tick
    retries. Wait for the server's close event before closing SQLite.
    Expired rows remain inaccessible between sweeps and are also removed
-   on access. The stored wall-clock watermark rejects clock rollback,
-   but cannot detect a stalled clock or an older database image. Use a
-   trusted clock and current grants. The capacity limit counts ciphertext
+   on access. The receiver persists both the wall-clock watermark and
+   elapsed host time. A stalled wall clock cannot extend a replica's
+   lifetime while the host timer advances. A backwards host tick blocks
+   this receiver until the wall clock reaches the latest stored deadline,
+   even if a subsequent process sees the old tick again. Upgraded stores start measuring elapsed time on first
+   access or sweep. No timer detects a restored database image or time
+   lost while both clocks were stopped. Use trusted clocks and current grants. The capacity limit counts ciphertext
    bytes, excluding SQLite overhead. Deletion is logical, not secure erasure.
 
 For assigned checkpoints, the source must still own its lease before

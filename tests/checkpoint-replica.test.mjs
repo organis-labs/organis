@@ -15,7 +15,7 @@ function setup(t) {
     for (const db of connections) if (db.isOpen) db.close();
     rmSync(root,{recursive:true,force:true});
   });
-  const ctrl={time:100,allowed:true};
+  const ctrl={time:100,tick:1000,allowed:true};
   const body=randomBytes(128);
   const pin={ticket:randomUUID(),fingerprint:'a'.repeat(64),expires:200,target:'node',
     digest:createHash('sha256').update(body).digest('hex')};
@@ -23,7 +23,7 @@ function setup(t) {
   function open(options={}) {
     const db=new DatabaseSync(path);
     connections.push(db);
-    const api=checkpointReplica(db,{target:'node',maxBytes:128,now:()=>ctrl.time,
+    const api=checkpointReplica(db,{target:'node',maxBytes:128,now:()=>ctrl.time,elapsed:()=>ctrl.tick,
       grant:()=>ctrl.allowed ? pin : null,...options});
     return {db,stage:(bytes=body,scope={})=>api.stage({...pin,action:'stage',...scope},bytes,signal),
       read:(scope={})=>api.read({...pin,action:'read',...scope},signal),sweep:api.sweep};
@@ -136,4 +136,50 @@ test('receiver collects idle replicas, retries after contention and sweeps befor
   assert.equal(count(),0);
   await close(server);
   assert.throws(()=>checkpointServer({...settings,intervalMs:0}));
+});
+
+test('a frozen receiver clock cannot renew a replica across connections or restart',t=>{
+  const {ctrl,db,stage,open,body}=setup(t);
+  stage();
+  ctrl.tick+=99;
+  const second=open();
+  assert.deepEqual(Buffer.from(second.read()),body);
+  second.db.close();
+  db.close();
+  ctrl.tick++;
+  const restart=open();
+  assert.throws(()=>restart.read());
+  assert.throws(()=>restart.stage());
+  assert.equal(restart.db.prepare('SELECT count(*) n FROM replica_body').get().n,0);
+});
+
+test('a wall jump shortens the remaining budget even when the final grant expires',t=>{
+  const {ctrl,stage,open,pin,db}=setup(t);
+  stage();
+  ctrl.time=190;
+  let n=0;
+  const next=open({grant:()=>{
+    if (++n===2) ctrl.tick+=10;
+    return pin;
+  }});
+  assert.throws(()=>next.read());
+  assert.equal(n,2);
+  assert.equal(db.prepare('SELECT count(*) n FROM replica_body').get().n,0);
+  assert.throws(()=>stage());
+});
+
+test('a backwards tick blocks reads until the old deadline passes',t=>{
+  const {ctrl,stage,open,pin}=setup(t);
+  stage();
+  ctrl.tick=1;
+  const next=open();
+  assert.throws(()=>next.read());
+  ctrl.tick=1001;
+  assert.throws(()=>open().read());
+  ctrl.time=pin.expires;
+  next.sweep();
+  assert.throws(()=>next.read());
+  pin.ticket=randomUUID();
+  pin.expires+=100;
+  next.stage();
 });

@@ -1,0 +1,145 @@
+import {collectionAccess} from './collection-policy.mjs';
+import { createHash } from 'node:crypto';
+import { decodeProtectedHeader } from 'jose';
+
+const hidden = Object.freeze({locked:true, query:'', results:Object.freeze([]), preview:null});
+const guard = ok => { if (!ok) throw new Error('Vault unavailable'); };
+
+// Owned by the trusted main process. Never send credentials or allowlists to a renderer.
+export function localSearch({db, projects, authenticate, acquire, render, idleMs=60_000}) {
+  guard(Number.isInteger(idleMs) && idleMs>0 && idleMs<=300_000);
+  const allowed = new Map();
+  for (const {space,realmId,logicalProjectId} of projects) {
+    guard([space,realmId,logicalProjectId].every(x=>typeof x==='string' && x.trim()) && !allowed.has(space));
+    allowed.set(space,Object.freeze({space,realmId,logicalProjectId}));
+  }
+  let active, timer, expires=0, revision=0, disposed=false;
+  function lock() {
+    revision++;
+    clearTimeout(timer);
+    active?.unsubscribe?.();
+    active = undefined;
+    expires = 0;
+    render(hidden);
+  }
+  lock();
+  function visible() {
+    if (active && Date.now() >= expires) lock();
+    return Boolean(active) && !disposed;
+  }
+  function arm() {
+    clearTimeout(timer);
+    expires = Date.now()+idleMs;
+    timer = setTimeout(lock,idleMs);
+    timer.unref?.();
+  }
+  function current(ticket) {
+    guard(visible() && ticket === revision);
+  }
+  async function unlock(space) {
+    lock();
+    const project = allowed.get(space);
+    guard(project && !disposed);
+    const ticket = revision;
+    arm();
+    guard(await authenticate('unlock',project) === true && ticket === revision);
+    const {vault,privateKey,policy} = await acquire(project);
+    guard(ticket === revision && Date.now()<expires && privateKey?.type === 'private' && vault.syncSpace===space &&
+      vault.realmId===project.realmId && vault.logicalProjectId===project.logicalProjectId);
+    const access = collectionAccess(db,vault,policy);
+    access.requireRead();
+    active = {project,vault,privateKey,access,unsubscribe:access.subscribe?.(lock)};
+    arm();
+    render({...hidden,locked:false});
+  }
+  function* records(space) {
+    const exists = name => db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
+    const seen = new Set();
+    const sources = [];
+    if (exists('vault_inbox')) sources.push(db.prepare('SELECT envelope, 1 AS inbox FROM vault_inbox WHERE space=? ORDER BY seq').iterate(space));
+    if (exists('vault_events')) sources.push(db.prepare('SELECT envelope FROM vault_events WHERE envelope IS NOT NULL ORDER BY rowid').iterate());
+    for (const rows of sources) for (const {envelope,inbox} of rows) {
+      guard(typeof envelope === 'string' && envelope.length <= 24 * 1024 * 1024);
+      const ref = decodeProtectedHeader(envelope);
+      if (inbox) guard(ref.space === space);
+      if (ref.space === undefined) throw new Error('Legacy record has no space; migrate separately before search or export');
+      if (ref.space !== space) continue;
+      const digest = createHash('sha256').update(envelope).digest('hex');
+      if (seen.has(digest)) continue;
+      seen.add(digest);
+      yield {envelope,ref};
+    }
+  }
+  async function search(query) {
+    guard(visible() && typeof query==='string' && query.length<=256);
+    const ticket = ++revision;
+    const {project,vault,privateKey,access} = active;
+    arm();
+    const results = [];
+    const needle = query.trim().normalize('NFC').toLowerCase();
+    render({...hidden,locked:false});
+    if (!needle) return;
+    for (const {envelope,ref} of records(project.space)) {
+      current(ticket);
+      if (ref.kind !== 'record') continue;
+      access.require(ref.kind,'read');
+      const bytes = await vault.readRecord(ref,envelope,privateKey,'search');
+      try {
+        current(ticket);
+        access.require(ref.kind,'read');
+        const {text,role} = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+        if (!['assistant','user'].includes(role) || typeof text!=='string') continue;
+        const body = text.normalize('NFC');
+        const i = body.toLowerCase().indexOf(needle);
+        if (i>=0) results.push({role,title:body.slice(0,64),snippet:body.slice(Math.max(0,i-40),i+120)});
+        if (results.length===50) break;
+      } finally { bytes.fill(0); }
+    }
+    current(ticket);
+    render({locked:false,query,results,preview:null});
+  }
+  async function exportAll() {
+    guard(visible());
+    const ticket = ++revision;
+    const {project} = active;
+    guard(await authenticate('export',project) === true);
+    current(ticket);
+    // No plaintext or recipient keys are exported.
+    const envelopes = [];
+    const {vault,privateKey,access} = active;
+    for (const {envelope,ref} of records(project.space)) {
+      current(ticket);
+      access.require(ref.kind,'read');
+      access.require(ref.kind,'send');
+      (await vault.readRecord(ref,envelope,privateKey,'export')).fill(0);
+      current(ticket);
+      access.require(ref.kind,'send');
+      envelopes.push(envelope);
+    }
+    current(ticket);
+    return Object.freeze(envelopes);
+  }
+  return Object.freeze({unlock,search,exportAll,lock,
+    revoke(space) { allowed.delete(space); lock(); },
+    dispose() { disposed=true; lock(); },
+  });
+}
+
+// Inject Electron's trusted main-process APIs. Never substitute renderer claims.
+export function attachMacSearch({powerMonitor,systemPreferences,window, ...settings}) {
+  const controller = localSearch({...settings,async authenticate(action) {
+    if (!systemPreferences.canPromptTouchID()) return false;
+    await systemPreferences.promptTouchID(action==='export'
+      ? 'export this project’s encrypted records' : 'unlock local project search');
+    return true;
+  }});
+  const events = ['lock-screen','suspend','user-did-resign-active'];
+  for (const event of events) powerMonitor.on(event,controller.lock);
+  const close = () => {
+    for (const event of events) powerMonitor.off(event,controller.lock);
+    window.off('closed',close);
+    controller.dispose();
+  };
+  window.on('closed',close);
+  return controller;
+}

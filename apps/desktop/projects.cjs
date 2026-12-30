@@ -7,10 +7,19 @@ exports.registerProjectHandlers = ({ app, trustedSender, getWindow, stateDir, sm
   const location = app.isPackaged
     ? path.join(process.resourcesPath, 'runtime', 'src', 'projects.mjs')
     : path.join(__dirname, '../../packages/runtime/src/projects.mjs');
+  ipcMain.handle('inventory:preview', async (event, text) => {
+    if (!trustedSender(event)) throw new Error('Inventory request denied.');
+    const moduleUrl = pathToFileURL(path.join(path.dirname(location), 'inventory.mjs'));
+    const { previewPersonalInventory } = await import(moduleUrl.href);
+    try { return previewPersonalInventory(text); }
+    catch { throw new Error('Invalid personal inventory.'); }
+  });
   let pending;
   const actions = {
     list: registry => registry.list(),
     preview: (registry, id) => registry.preview(id),
+    devices: (registry, id) => registry.realmDevices(id),
+    task: (registry, id) => registry.taskPreview(id),
     pick: async (registry, { kind, projectId }) => {
       pending = undefined;
       if (!['project', 'file', 'directory'].includes(kind)) throw new Error('Invalid target kind.');

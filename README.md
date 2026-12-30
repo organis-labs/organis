@@ -119,6 +119,70 @@ The answer appears in your terminal. The CLI and desktop keep separate
 corresponding profile. Use Claude Code 2.1.268 or newer for profile verification
 and a build that supports `--safe-mode` for the sample commands.
 
+### Private GitHub Project task preview
+
+This optional command contacts github.com through a trusted, authenticated
+`gh` executable on PATH. Use an account with read access to the selected
+private user Project and its issues. Do not pass a token to Organis.
+
+```sh
+organis project github example 12 example/demo example/docs --read-github --json
+```
+
+The arguments select a user login, Project number and one or more exact
+repository names. The network opt-in is required on each invocation.
+Organization Projects, public Projects, wildcard repository matches and
+automatic background refresh are unsupported.
+
+The initial query reads membership metadata, including issue IDs and
+repository names across the Project. Only selected issues are queried for
+titles, state and blocker references. Drafts and pull requests are skipped.
+Each unique issue gets a stable `github.com:issue:<node-id>` task ID.
+`blockedBy` lists unique in-scope task IDs. `hasExternalBlockers` indicates
+other references without revealing their identifiers. No task is created,
+executed or marked ready. Treat returned titles as untrusted text.
+
+The preview rejects more than 100 Project items or 50 blockers per selected
+issue. It checks private visibility and selected membership again before
+printing. An access error, redacted item, incomplete page or failed
+recheck suppresses all task output. This is a point-in-time view of what
+GitHub returns. Organis keeps no local task cache. Access revocation cannot
+erase previously printed output, terminal history or redirected files.
+
+### Personal device inventory
+
+In **Settings → Personal devices**, select a local UTF-8 JSON export up to
+256 KiB. This offline preview does not probe hosts, connect to agents, grant
+access or save an inventory. **Clear preview** and closing Settings both
+discard the displayed records. Use only a trusted personal export. Realm
+labels are declarations and cannot authenticate the origin of a file.
+
+Save this example as `example.json` to try the preview.
+
+```json
+{
+  "realmId": "personal",
+  "hosts": [
+    {"realmId": "personal", "host_id": "desk", "label": "Desk", "role": "controller", "agents": ["demo-cli"]},
+    {"realmId": "personal", "deviceId": "desk", "tools": ["editor"], "models": ["demo-model"]},
+    {"realmId": "personal", "deviceId": "runner", "role": "execution-only"}
+  ],
+  "skills": [
+    {"realmId": "personal", "host_id": "desk", "skill_id": "inspect"}
+  ]
+}
+```
+
+Expect two devices. The two Desk records share an ID. The runner needs no
+AI model. Each record requires exactly one stable ID (`host_id`, `hostId`
+or `deviceId`). Optional roles are `controller`, `agent` and `execution-only`.
+Agent CLIs and tools appear together, separately from models and skills.
+Skill records accept `name` or `skill_id` and only join an existing host.
+Imported `permissions` are ignored. The limit is 512 host and 4,096 skill
+records. Changing even one realm to another value or omitting a realm
+rejects the entire preview. Unknown fields are rejected. Do not select
+raw host configuration, credentials or company data.
+
 ### Project permissions preview
 
 The desktop **Project permissions** panel and the CLI share a local registry.
@@ -128,6 +192,10 @@ A registration lasts until removed. Removing a project removes its path
 registrations. These operations leave workspace files untouched.
 
 ```sh
+organis project discover /absolute/path/to/parent --json
+organis project worktrees /trusted/checkout /trusted/linked-checkout --json
+organis project guidance /trusted/checkout/module /trusted/profile/AGENTS.md /trusted/area --json
+organis project task /trusted/checkout --json
 organis project add /absolute/path/to/project --json
 organis project list --json
 organis project set-path <project-id> /absolute/path/to/file --access read --json
@@ -135,6 +203,48 @@ organis project show <project-id> --json
 organis project remove-path <project-id> <path-id>
 organis project remove <project-id>
 ```
+
+Discovery previews nested Git candidates under the selected directory without
+opening the registry or running Git. A `.git` directory or file is a hint only.
+Review `skipped` for inaccessible paths, symbolic links, dependency directories
+(`node_modules`, `.venv`), `.hg`, `.svn` and directories deeper than eight levels.
+The command sets `truncated` if the 50,000-entry budget is exceeded. Use a narrower
+root to retry. Only register trusted directories with `project add`.
+
+For trusted roots only, `project worktrees` explicitly runs Git (including
+`git status`, which may invoke configured filters). It groups the supplied
+roots by canonical common Git directory and reports branch, commit and dirty
+state per checkout. Detached HEAD has a null branch. Unborn branches have a
+null commit. Status ignores submodules. Failed inspections appear in `skipped`,
+never as clean checkouts. This command does not register projects.
+
+For trusted development checkouts, `project guidance` accepts an absolute target,
+an explicit global guide and all relevant area roots. It uses Git metadata to
+select the nearest configured ancestor of the common Git directory, even for
+a linked checkout elsewhere. It lists the global guide, area AGENTS.md, checkout
+AGENTS.md and CLAUDE.md, then optional ancestor module guides in order. Missing
+required files, symbolic link guides and conflicting areas fail the preview.
+Only paths and scope labels are returned. No policy text is executed or used
+to grant access.
+
+On one trusted checkout, `project task` uses the same Git inspection and reads only
+`.ai-context/current.md` and `journal.md` (UTF-8, 256 KiB each). It displays
+the selected goal, status, verification, next action and last 2,048 journal
+characters. Legacy notes without a task ID and malformed notes are identified
+separately. Versioned summaries use the local-handoff-v1 marker. A matching
+commit is a comparison with a reported ID, never proof of verification.
+Uncommitted work or a recorded change bundle requires transfer review.
+Keep local notes excluded from Git or untracked notes also count as changes.
+Output may contain private text. Do not publish or execute it.
+
+To check the desktop preview offline, use a disposable trusted Git checkout.
+Run `npm start` and confirm **Recent work** prompts for a selection. Register
+the checkout in **Settings**, select it under **Project**, then choose
+**View local task**. Compare the branch, commit, goal and warnings with
+`organis project task /trusted/checkout --json`. Edit a tracked fixture file
+and hide and reopen the preview to check the transfer warning. Switch projects
+to clear the notes. Projects with extra path rules cannot be previewed.
+Viewing a task never sends its contents to an agent or resumes a session.
 
 The registry stores canonical paths and metadata in `projects.sqlite` under
 `~/.organis/runtime`, separately from the fixture run database so the CLI and

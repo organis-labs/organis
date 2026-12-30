@@ -14,6 +14,7 @@ export interface FixtureRequest {
 }
 
 export interface CodexRequest {
+  taskId?: string;
   model?: string;
   projectId: string;
   prompt: string;

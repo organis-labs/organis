@@ -65,8 +65,17 @@ contextBridge.exposeInMainWorld('organisUpdates', Object.freeze({
   }
 }));
 
+contextBridge.exposeInMainWorld('organisInventory', Object.freeze({
+  /** @param {string} text */
+  preview: text => ipcRenderer.invoke('inventory:preview', text)
+}));
+
 contextBridge.exposeInMainWorld('organisProjects', Object.freeze({
   list: () => ipcRenderer.invoke('projects:list'),
+  /** @param {string} id */
+  devices: id => ipcRenderer.invoke('projects:devices', id),
+  /** @param {string} id */
+  task: id => ipcRenderer.invoke('projects:task', id),
   /** @param {string} id */
   preview: id => ipcRenderer.invoke('projects:preview', id),
   /** @param {{kind: 'project' | 'file' | 'directory', projectId: string}} input */

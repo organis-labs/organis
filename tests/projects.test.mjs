@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, linkSync, mkdtempSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { ProjectRegistry } from '../packages/runtime/src/projects.mjs';
+import { discoverProjects, ProjectRegistry } from '../packages/runtime/src/projects.mjs';
 import { Store } from '../packages/runtime/src/store.mjs';
 
 function setup(t) {
@@ -210,4 +211,57 @@ test('a newer project schema remains intact and separate from fixture state', t 
   } finally {
     db.close();
   }
+});
+
+test('CLI discovery previews nested checkouts without following links or writing state', t => {
+  const { root, workspace, state } = setup(t);
+  const nested = join(workspace, 'inner');
+  const excluded = join(workspace, 'node_modules');
+  const outside = join(root, 'outside');
+  for (const dir of [workspace, excluded, outside]) mkdirSync(join(dir, '.git'), { recursive: true });
+  mkdirSync(nested);
+  writeFileSync(join(nested, '.git'), 'gitdir: ../outside');
+  const link = join(workspace, 'alias');
+  symlinkSync(outside, link, 'junction');
+  const scan = () => {
+    const result = spawnSync(process.execPath, ['apps/cli/src/main.mjs', 'project', 'discover',
+      workspace, '--state-dir', state, '--json'], { encoding: 'utf8', timeout: 10000 });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const preview = scan();
+  assert.deepEqual(preview.candidates, [
+    { path: preview.root, marker: 'directory' },
+    { path: join(preview.root, 'inner'), marker: 'file' }
+  ]);
+  assert.deepEqual(preview.skipped, [
+    { path: join(preview.root, 'alias'), reason: 'symbolic-link' },
+    { path: join(preview.root, 'node_modules'), reason: 'excluded' }
+  ]);
+  assert.equal(preview.truncated, false);
+  assert.deepEqual(scan(), preview);
+  assert.equal(existsSync(state), false);
+});
+
+test('discovery rejects files and relative inputs and reports depth limits', async t => {
+  const { workspace, file } = setup(t);
+  for (const input of [file, '.']) await assert.rejects(discoverProjects(input), { code: 'INVALID_ARGUMENT' });
+  mkdirSync(join(workspace, ...Array(9).fill('deep'), '.git'), { recursive: true });
+  const preview = await discoverProjects(workspace);
+  assert.deepEqual(preview.candidates, []);
+  assert.equal(preview.skipped[0].reason, 'depth-limit');
+});
+
+test('an unreadable directory is listed without losing sibling candidates', async t => {
+  const { workspace } = setup(t);
+  mkdirSync(join(workspace, 'blocked'));
+  mkdirSync(join(workspace, 'accessible', '.git'), { recursive: true });
+  const open = fs.opendir;
+  t.mock.method(fs, 'opendir', async directory => {
+    if (directory.endsWith('blocked')) throw Object.assign(new Error(), { code: 'EACCES' });
+    return open(directory);
+  });
+  const { root, candidates, skipped } = await discoverProjects(workspace);
+  assert.deepEqual(skipped, [{ path: join(root, 'blocked'), reason: 'EACCES' }]);
+  assert.deepEqual(candidates, [{ path: join(root, 'accessible'), marker: 'directory' }]);
 });

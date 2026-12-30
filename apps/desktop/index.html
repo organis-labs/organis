@@ -10,6 +10,7 @@
   <script src="execution.js" defer></script>
   <script src="agents.js" defer></script>
   <script src="claude-agents.js" defer></script>
+  <script src="inventory.js" defer></script>
   <script src="projects.js" defer></script>
   <script src="composer.js" defer></script>
   <script src="collaboration.js" defer></script>
@@ -24,6 +25,16 @@
     <div class="conversation" aria-label="Conversation">
       <div class="conversation-content">
         <h2>Local chat</h2>
+        <section class="handoff" aria-labelledby="handoff-heading">
+          <div class="handoff-header">
+            <h3 id="handoff-heading">Recent work</h3>
+            <button type="button" class="secondary" id="view-task" aria-controls="task-details" disabled>View local task</button>
+          </div>
+          <p id="task-status" role="status">Select a trusted project above or register one in Settings.</p>
+          <dl id="task-details" hidden></dl>
+          <button type="button" class="secondary" id="view-devices" aria-controls="device-details" disabled>View realm devices</button>
+          <dl id="device-details" hidden></dl>
+        </section>
         <section class="room-controls" aria-label="Collaboration rooms">
           <label>Room <select id="room-select" disabled><option value="">No room selected</option></select></label>
           <form id="room-create">
@@ -206,6 +217,18 @@
           <textarea id="claude-answer-command" readonly rows="4" cols="60" spellcheck="false"></textarea>
         </div>
       </div>
+    </section>
+    <section id="inventory" aria-labelledby="inventory-heading">
+      <h2 id="inventory-heading">Personal devices</h2>
+      <p>Preview a local personal inventory. No connection, agent access or permissions are granted. Closing Settings clears the preview.</p>
+      <div class="update-actions">
+        <label>Personal JSON · up to 256 KiB
+          <input type="file" id="inventory-file" accept=".json,application/json">
+        </label>
+        <button id="inventory-clear" class="secondary" type="button" disabled>Clear preview</button>
+      </div>
+      <p id="inventory-status" role="status">No inventory selected.</p>
+      <ul id="inventory-list" aria-label="Device inventory"></ul>
     </section>
     <section id="projects" class="execution" aria-labelledby="projects-heading">
       <div>

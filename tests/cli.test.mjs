@@ -52,6 +52,11 @@ test('root and command help explain Codex compatibility without running a check'
   assert.equal(codex.status, 0, codex.stderr);
   assert.match(codex.stdout, /Supported Codex CLI:/);
   const state = join(folder, 'state');
+  for (const args of [['help','project','sessions'],['project','sessions','example','--help']]) {
+    const sessions=run(...args);
+    assert.equal(sessions.status,0);
+    assert.match(sessions.stdout,/project sessions <registration-id>/);
+  }
   const codexRun = run('run', 'codex', 'missing-project', '--state-dir', state, '--help');
   assert.equal(codexRun.status, 0, codexRun.stderr);
   assert.match(codexRun.stdout, /read-only Codex task/);

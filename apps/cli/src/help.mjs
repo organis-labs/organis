@@ -47,6 +47,7 @@ Usage:
   organis help [command ...]
 
 Commands:
+  pack     Review signed templates in a private test profile.
   status   Show the Organis version, platform and available features.
   agent    Sign in to Codex or check a Codex or Claude Code connection.
   project  Manage locally saved projects and requested path access.
@@ -88,10 +89,10 @@ Options:
   project: `Manage project registrations and requested path access.
 
 Usage:
-  organis project github <login> <number> <owner/repo>... --read-github
+  organis project github <login> <number> <owner/repo>... --read-github [--organization] [--worker-ids] [--hierarchy]
   organis project discover <directory>  Preview Git roots without registering them.
   organis project worktrees <directory>...  Inspect explicitly trusted Git roots.
-  organis project guidance <target> <global-file> <area>...  Preview trusted guidance paths.
+  organis project guidance <target> <global-file> <area>... [--diagnose]  Check guide order and missing paths.
   organis project task <directory>  Inspect local notes and compare the trusted checkout.
   organis project list
   organis project add <directory>
@@ -99,20 +100,34 @@ Usage:
   organis project link-checkout <registration-id> <realm-uuid> <project-uuid>
   organis project unlink-checkout <registration-id> <checkout-uuid>
   organis project history <registration-id>
+  organis project sessions <registration-id>
+      Read {"query":"text","limit":100} on stdin. Find local Codex session IDs and task titles.
+  organis project brief <registration-id> <relative-folder>  Show parent guides and recorded handoffs. Use . for root.
+    --review includes folder and stamp. With --open pipe {folder,stamp,taskId,eventId} from that review.
+  organis project recall <registration-id> <task-id>
+      Read {query,byteBudget,selected:[eventId]} on stdin. Set automatic:true instead of selected
+      for a one-time local summary search. Optional dismissed:[eventId]. Never launches an agent.
+      With automatic:true, latestFailure:true searches the last failed check per task.
+  organis project patch-digest <registration-id>  Pipe {"paths":["file.txt"]} for commit and changes.
   organis project resume-preview <registration-id> <task-id> <target-host-uuid> <codex|claude>
-  organis project review-transfer <registration-id> <task-id> <target-host-uuid> <target-checkout-uuid> <codex|claude> <controller-generation>
-      Print local review JSON with goal and next steps. Expires in five minutes. No send.
+  organis project review-transfer <registration-id> <task-id> <target-host-uuid> <target-checkout-uuid> <codex|claude> <controller-generation> [--return-to-event <destination-event-uuid>] [--include-unresolved]
+      Print local review JSON with goal and next steps. Unresolved items require explicit inclusion. Expires in five minutes. No send.
   organis project compare-transfer <registration-id>  Read review JSON on stdin. No approval or write.
+    With --selected-patch, pipe {"paths":["file.txt"]} to resume-preview or review-transfer, or
+    {"paths":["file.txt"],"document":"<exact review string>"} to compare-transfer.
+  organis project compare-models [--json]  Show limits and model options from a worker review on stdin. No launch.
+  organis project compare-summaries  Compare reviewed quality, token counts and costs on stdin. No inference.
   organis project plan  Preview dependencies and file conflicts from JSON on stdin. No dispatch.
   organis project devices <registration-id>  Show local realm metadata only.
   organis project register-device <registration-id> <device-id> <agent|execution-only> <label>
-  organis project rename-device <registration-id> <device-id> <label>
-  organis project pair-device <registration-id> <device-id>  Local status only. No credentials issued.
-  organis project retire-device <registration-id> <device-id>
-  organis project reregister-device <registration-id> <device-id>
+  organis project rename-device <registration-id> <device-id> <label> [--generation N]
+  organis project pair-device <registration-id> <device-id> [--generation N]  Local status only. No credentials issued.
+  organis project retire-device <registration-id> <device-id> [--generation N]
+  organis project reregister-device <registration-id> <device-id> [--generation N]
   organis project record-memory <registration-id> <task-id>  Read a reviewed JSON event from stdin.
   organis project memory <registration-id> <task-id>
   organis project evidence <registration-id> <task-id> <event-id>
+  organis project lineage <registration-id> <task-id>  Trace recorded forks and merges without event bodies.
   organis project derive-task <registration-id>  Read {title,eventId,parents:[{taskId,eventId}]} on stdin.
       Two parents require decision, rationale and next. Context only. No Git writes or session reuse.
   organis project new-task <registration-id> <title>
@@ -133,7 +148,7 @@ The default state directory is ~/.organis/runtime. Saved access is a preference.
   run: `Start a local run or manage saved runs.
 
 Usage:
-  organis run codex <project-id> --prompt <text> [--task-id <uuid>] [--executable <absolute-path>] [--model <id>]
+  organis run codex <project-id> --prompt <text> [--task-id <uuid>] [--keep-session | --resume-run <run-id>] [--executable <absolute-path>] [--model <id>]
   organis run fixture --workspace <directory> [--mode complete|fail|wait]
       [--duration <ms>] [--scope trusted-workspace] [--command-id <uuid>]
   organis run list
@@ -161,11 +176,15 @@ not confirm it. Inspect the run with organis run show <run-id>.`,
   'run codex': `Run one read-only Codex task for a registered project.
 
 Usage:
-  organis run codex <project-id> --prompt <text> [--task-id <uuid>] [--executable <absolute-path>] [--model <id>]
+  organis run codex <project-id> --prompt <text> [--task-id <uuid>] [--keep-session | --resume-run <run-id>] [--executable <absolute-path>] [--model <id>]
       [--state-dir <directory>] [--command-id <uuid>] [--show-approval] [--json]
 
 Uses signed-in Codex CLI ${codexVersionRange} and a read-only,
-ephemeral turn with a 120-second limit. Shell commands and approval grants
+ephemeral turn by default with a 120-second limit. With --task-id, use
+--keep-session to let Codex retain conversation history in its local CLI profile.
+Use --resume-run with the latest completed saved run ID in the same checkout.
+Resuming sends prior context to Codex. No fallback to a fresh session.
+Shell commands and approval grants
 are disabled. This preview rejects projects with additional path rules.
 Use --prompt="--help" to send text that starts with --.
 Use --model to select a Codex catalog model. Omit it to use the Codex default.
@@ -185,6 +204,20 @@ Usage:
 
 Find the pending approval ID in organis run events <run-id>.
 Use the same state directory as the owning run.`,
+  pack: `Inspect signed templates in an isolated SQLite test profile.
+
+Usage:
+  organis pack init <new-directory> <base64-ed25519-spki>
+  organis pack inventory <directory> <codex|claude> <tool-api>
+  organis pack export <directory> <codex|claude> <tool-api>
+  organis pack verify <directory> <codex|claude> <tool-api>
+  organis pack compare <directory> <codex|claude> <tool-api> <package>
+  organis pack review <directory> <codex|claude> <tool-api> <package>
+  organis pack apply <directory> <codex|claude> <tool-api> <package>
+
+Compare checks the signed selection without writing or printing the device ID.
+Use absolute paths and a separately trusted public key. Apply requires
+interactive confirmation. No provider files or credentials are changed.`,
   update: `Check for or install a CLI update.
 
 Usage:
@@ -197,7 +230,8 @@ Installing requires the standalone CLI bundle and a writable install location.`
 };
 
 const groupedCommands = {
-  project: new Set(['github', 'discover', 'worktrees', 'guidance', 'task', 'list', 'add', 'new-project', 'link-checkout', 'unlink-checkout', 'history', 'resume-preview', 'review-transfer', 'compare-transfer', 'plan', 'devices', 'register-device', 'rename-device', 'pair-device', 'retire-device', 'reregister-device', 'record-memory', 'memory', 'evidence', 'new-task', 'derive-task', 'link-task', 'show', 'remove', 'set-path', 'remove-path']),
+  pack: new Set(['init','inventory','review','apply','export','verify']),
+  project: new Set(['github', 'discover', 'worktrees', 'guidance', 'task', 'list', 'add', 'new-project', 'link-checkout', 'unlink-checkout', 'history', 'sessions', 'brief', 'recall', 'resume-preview', 'patch-digest', 'review-transfer', 'compare-transfer', 'compare-summaries', 'compare-models', 'plan', 'devices', 'register-device', 'rename-device', 'pair-device', 'retire-device', 'reregister-device', 'record-memory', 'memory', 'evidence', 'new-task', 'derive-task', 'lineage', 'link-task', 'show', 'remove', 'set-path', 'remove-path']),
   run: new Set(['codex', 'fixture', 'list', 'show', 'events', 'deny', 'cancel', 'reconcile'])
 };
 

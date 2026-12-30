@@ -1,0 +1,67 @@
+import {RuntimeError} from '../../../packages/runtime/src/contracts.mjs';
+
+function check(ok) {
+  if (!ok) throw new RuntimeError('INVALID_ARGUMENT','Expected a single worker model review.');
+}
+const id=value=>typeof value==='string' && /^[a-zA-Z0-9._-]{1,128}$/.test(value);
+const amount=value=>Number.isSafeInteger(value) && value>=0;
+const timestamp=value=>amount(value) && value<=8640000000000000;
+const utc=value=>new Date(value).toISOString();
+
+// Presentation only. Never relay opaque controller fields, hold a lease or
+// infer that a reset authorizes work. Require a fresh review before selection.
+export function modelReport(review,json=false,now=Date.now()) {
+  check(id(review?.account) && id(review.task) && id(review.device));
+  check(Array.isArray(review.models) && review.models.length>=1 && review.models.length<=17);
+  const seen=new Set();
+  const models=review.models.map(row=>{
+    check(id(row?.model) && !seen.has(row.model) && id(row.reason));
+    const {model,reason,expires,resetAt,micros}=row;
+    seen.add(model);
+    check(row.account===undefined && row.lease===undefined);
+    const status={model,reason};
+    if (!['available','quota','cost','account-blocked'].includes(reason)) return status;
+    if (!timestamp(review.reviewedAt) || review.reviewedAt>now || !timestamp(expires) || expires<=now || expires-review.reviewedAt>30000) return {model,reason:'stale'};
+    status.expires=expires;
+    if (reason!=='account-blocked') {
+      check(amount(micros));
+      status.micros=micros;
+    }
+    if (reason==='quota' || reason==='cost' || resetAt!==undefined) {
+      check(timestamp(resetAt) && resetAt>=expires);
+      status.resetAt=resetAt;
+    }
+    if (row.accountWindows!==undefined) {
+      check(Array.isArray(row.accountWindows) && row.accountWindows.length<=2);
+      const names=new Set();
+      status.windows=row.accountWindows.map(w=>{
+        check(['primary','secondary'].includes(w?.name) && !names.has(w.name));
+        names.add(w.name);
+        check(Number.isFinite(w.usedPercent) && w.usedPercent>=90 && w.usedPercent<=100);
+        check(w.resetAt===null || (timestamp(w.resetAt) && w.resetAt>=expires));
+        return {name:w.name,usedPercent:w.usedPercent,resetAt:w.resetAt};
+      });
+    }
+    return status;
+  });
+  const blocked=models.some(row=>row.reason==='account-blocked' ||
+    row.windows?.some(w=>w.usedPercent>=100) || row.reason.startsWith('account-usage-'));
+  const alternatives=blocked || models[0].reason==='stale' ? [] :
+    models.slice(1).filter(row=>row.reason==='available').map(row=>row.model);
+  const options=['wait','refresh'];
+  if (alternatives.length) options.push('review-alternatives');
+  if (json) return JSON.stringify({preview:true,models,options,alternatives});
+  const lines=['Preview only. No model selected or capacity reserved.'];
+  for (const row of models) {
+    const parts=[row.model,row.reason];
+    if (row.micros!==undefined) parts.push('estimated cost '+row.micros+' micros');
+    if (row.resetAt!==undefined) parts.push('model reset '+utc(row.resetAt));
+    if (row.expires!==undefined) parts.push('review expires '+utc(row.expires));
+    lines.push(parts.join(' | '));
+    for (const w of row.windows ?? [])
+      lines.push('  Account '+w.name+' '+w.usedPercent+'% used | reset '+(w.resetAt===null?'unknown':utc(w.resetAt)));
+  }
+  lines.push('Wait or refresh the review before requesting a new assignment.');
+  if (alternatives.length) lines.push('Alternatives requiring a separate choice | '+alternatives.join(', '));
+  return lines.join('\n');
+}

@@ -6,6 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
   <title>Organis</title>
   <link rel="stylesheet" href="style.css">
+  <script src="collection.js" defer></script>
   <script src="renderer.js" defer></script>
   <script src="execution.js" defer></script>
   <script src="agents.js" defer></script>
@@ -19,6 +20,10 @@
   <main class="chat-shell">
     <header class="chat-header">
       <div class="chat-brand"><span aria-hidden="true">●</span><h1>Organis</h1></div>
+      <div class="collection-controls">
+        <span id="collection-status" role="status">Checking collection…</span>
+        <button type="button" id="stop-collection" hidden>Stop collection</button>
+      </div>
       <label class="chat-project">Project <select id="saved-project"></select></label>
       <button type="button" id="open-settings" class="secondary">Settings</button>
     </header>
@@ -32,8 +37,22 @@
           </div>
           <p id="task-status" role="status">Select a trusted project above or register one in Settings.</p>
           <dl id="task-details" hidden></dl>
+          <form id="session-search" role="search" aria-label="Local sessions">
+            <label>Local Codex sessions <input id="session-query" type="search" placeholder="Title or thread ID" maxlength="256" autocomplete="off" spellcheck="false" disabled></label>
+            <button id="search-sessions" class="secondary" type="submit" aria-controls="session-results" disabled>Search</button>
+            <button id="clear-sessions" class="secondary" type="button" hidden>Clear</button>
+          </form>
+          <p id="session-status" role="status"></p>
+          <ol id="session-results" hidden></ol>
+          <form id="folder-brief">
+            <label>Checkout folder <input id="brief-path" value="." maxlength="1024" autocomplete="off" spellcheck="false" disabled></label>
+            <button id="view-brief" type="submit" class="secondary" aria-controls="brief-details" aria-expanded="false" disabled>View folder history</button>
+          </form>
+          <dl id="brief-details" aria-live="polite" hidden></dl>
           <button type="button" class="secondary" id="view-devices" aria-controls="device-details" disabled>View realm devices</button>
           <dl id="device-details" hidden></dl>
+          <button type="button" class="secondary" id="view-alerts" aria-controls="alert-details" aria-expanded="false" disabled>View updates</button>
+          <section id="alert-details" aria-label="Project updates" aria-live="polite" hidden></section>
         </section>
         <section class="room-controls" aria-label="Collaboration rooms">
           <label>Room <select id="room-select" disabled><option value="">No room selected</option></select></label>
@@ -188,6 +207,7 @@
           <button id="login-codex" type="button">Sign in to Codex</button>
           <button id="cancel-codex-login" type="button" hidden>Cancel sign-in</button>
           <button id="check-codex" type="button">Check connection</button>
+          <button id="codex-usage" type="button">Check account usage</button>
           <button id="choose-codex" type="button">Choose executable</button>
         </div>
         <p id="codex-path">Use Codex from this device’s PATH, or choose its executable.</p>

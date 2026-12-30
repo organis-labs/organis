@@ -16,9 +16,14 @@ if (help === null) {
   const status = { ...getStatus(), version };
   console.log(args[1] === '--json' ? JSON.stringify({ ...status, codexReadOnlyExecutionPreview: true }) :
     `Organis ${status.version}\nStage: ${status.stage}\nPlatform: ${status.platform}/${status.arch}\nLocal fixture execution: available\nCodex connection check and read-only execution preview: available`);
-} else if (['agent', 'project'].includes(args[0])) {
+} else if (['agent', 'project', 'pack'].includes(args[0])) {
   try {
-    if (args[0] === 'agent') {
+    if (args[0] === 'pack') {
+      const { packCommand } = await import('./pack.mjs');
+      const result = await packCommand(args.slice(1));
+      console.log(JSON.stringify(result));
+      if (result.valid === false) process.exitCode = 1;
+    } else if (args[0] === 'agent') {
       const { agentCommand } = await import('./agents.mjs');
       await agentCommand(args.slice(1));
     } else {

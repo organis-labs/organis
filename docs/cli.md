@@ -80,7 +80,9 @@ storage, including the macOS Keychain entry associated with each profile.
 | `project list` | List saved projects. |
 | `project add <directory>` | Register an absolute project path on this host. |
 | `project history <registration-id>` | Inspect the checkout, local task links, execution history and handoff evidence. |
-| `project resume-preview <registration-id> <task-id> <target-host-uuid> <provider>` | Compare routes without resuming a session. |
+| `project sessions <registration-id>` | Read `{"query":"review","limit":25}` on stdin. Search this checkout’s local session IDs and task titles. Treat results as private. Ephemeral threads cannot be resumed. |
+| `project patch-digest <registration-id>` | Read selected paths on stdin and print the [local commit and change digest](transfer-review.md#local-cli-comparison). |
+| `project resume-preview <registration-id> <task-id> <target-host-uuid> <provider> [--selected-patch]` | Compare routes without launching. Ephemeral Codex threads require a new session. |
 | `project review-transfer <registration-id> <task-id> <target-host-uuid> <target-checkout-uuid> <provider> <controller-generation>` | Print [sensitive review JSON](transfer-review.md) locally. No delivery. |
 | `project compare-transfer <registration-id>` | Compare a local review document from stdin. No permission is granted. |
 | `project plan` | Read a task graph and access declarations on stdin. Report ready tasks and blockers without dispatch. |
@@ -155,6 +157,12 @@ Only `build` is ready. After a verified completion, change its state to
 a GitHub project. Recheck permissions, claims and resource availability
 before execution.
 
+Set `options.stoppedRoots` to a list of distinct task IDs to preview a
+stop for those tasks and their visible descendants. For example,
+`["build"]` stops build and leaves review waiting on its prerequisite.
+Running descendants stay running with `stopRequested: true` until the
+controller handles cancellation. The preview never sends a stop request.
+
 ### Read-only Codex preview
 
 1. Run `organis agent codex login`, finish browser sign-in, then run `organis agent codex check`.
@@ -172,13 +180,36 @@ searching PATH. `--model <id>` selects a model from the installed CLI's
 OpenAI provider catalog. The provider checks account access when the turn runs.
 Omit `--model` to use the CLI default. `--command-id <uuid>` identifies a retry
 of the same submission while its project registration remains valid.
-The preview accepts up to 16,384 UTF-8 bytes in `--prompt`, runs one ephemeral turn,
+The preview accepts up to 16,384 UTF-8 bytes in `--prompt`, runs one ephemeral turn by default,
 and has a 120-second deadline. Use text you intend to send to the signed-in Codex
 provider. The task's final answer is saved locally and returned in a completed
 `result`. The CLI accepts the prompt as an argument, so shells and OS process
 inspection may expose it. The read-only preview supports projects without
 additional path rules. See the [preview contract](specs/codex-read-only.md) for
 its capability and retention limits.
+
+### Resume a local CLI task
+
+Choose this only for conversations you want Codex to retain. The provider
+can save prompts, replies and tool context in the Organis CLI profile and
+send prior context on the next turn. Keep the profile and state directory
+private. An Organis withdrawal blocks reuse but does not erase provider files.
+
+```sh
+organis run codex "$project" --task-id "$task" --keep-session --prompt "Summarize the plan"
+printf '%s' '{"query":"plan"}' | organis project sessions "$project" --json
+organis run codex "$project" --task-id "$task" --resume-run "$run" --prompt "What comes next?"
+```
+
+Use the registration ID for `project`, the linked task UUID for `task` and
+the latest completed saved Organis run ID for `run`. Session search matches
+task titles and thread IDs. Check the returned task ID. A result marked
+`resumable` is a candidate only. The provider and registry are checked again.
+A failed attempt can supersede the prior run. Review the history before
+starting a new conversation. Do not copy a profile or credentials to continue
+on another device. Use the [transfer review](transfer-review.md) instead.
+
+### Decline a request
 
 If Codex requests authority during a read-only turn, the run reports
 `awaiting_approval`. In another terminal, find the `approvalId` in

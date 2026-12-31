@@ -90,6 +90,11 @@ export function collector({db, vault, signingKey, epoch, provider, stream, appro
       throw error;
     }
   }
+  // Source iteration, including EOF and iterator cleanup, can suspend.
+  function requireRead(signal) {
+    signal?.throwIfAborted();
+    access.require('record','read');
+  }
   const reader = {
     async ingest(seq, event, signal) {
       signal?.throwIfAborted();
@@ -124,12 +129,13 @@ export function collector({db, vault, signingKey, epoch, provider, stream, appro
     // Byte offsets are relative to this input. Only acknowledge a newline
     // after ingestLines has accepted the position, including duplicates.
     async ingestChunks(chunks, first = 1, signal) {
+      requireRead(signal);
       let consumedBytes = 0, partial = false;
       async function* lines() {
         const decoder = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
         let text = '', size = 0;
         for await (const chunk of chunks) {
-          access.require('record','read');
+          requireRead(signal);
           if (!(chunk instanceof Uint8Array)) throw new Error('Invalid source chunk');
           let start = 0;
           while (start < chunk.length) {
@@ -147,32 +153,35 @@ export function collector({db, vault, signingKey, epoch, provider, stream, appro
             }
             if (newline < 0) break;
             yield text;
+            requireRead(signal);
             consumedBytes += size + 1;
             start = newline + 1;
             text = '';
             size = 0;
           }
         }
-        access.require('record','read');
+        requireRead(signal);
         partial = size !== 0;
       }
       const result = await reader.ingestLines(lines(),first,signal);
+      requireRead(signal);
       return {...result,consumedBytes,partial};
     },
     async ingestLines(lines, first = 1, signal) {
-      access.require('record','read');
+      requireRead(signal);
       if (!Number.isSafeInteger(first) || first < 1 || typeof lines === 'string') throw new Error('Invalid source');
       const counts = {stored:0, excluded:0, duplicate:0, malformed:0};
       let seq = first;
       for await (const line of lines) {
-        access.require('record','read');
+        requireRead(signal);
         if (typeof line !== 'string' || line.length > 2 * limit) throw new Error('Invalid line');
         let event;
         try { event = JSON.parse(line); }
         catch { counts.malformed++; break; }
         counts[await reader.ingest(seq++,event,signal)]++;
-        access.require('record','read');
+        requireRead(signal);
       }
+      requireRead(signal);
       return {...counts, resumeAt:seq};
     },
     pending() {

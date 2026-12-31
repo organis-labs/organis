@@ -625,3 +625,63 @@ test('desktop collection requires the bound non-exportable writer and grants onl
   await assert.rejects(reader.ingest(2,event('blocked')));
   assert.equal(db.prepare('SELECT count(*) AS n FROM vault_events WHERE envelope IS NOT NULL').get().n,1);
 });
+
+test('cancelled JSONL readers never open a source or accept a late end of stream',async t=>{
+  const db=memory(t);
+  const reader=collector({...input,db,policy:grant()});
+  for (const method of ['ingestChunks','ingestLines']) {
+    const stop=new AbortController();
+    stop.abort();
+    let opened=false;
+    function* unopened(){ opened=true; }
+    await assert.rejects(reader[method](unopened(),1,stop.signal),{name:'AbortError'});
+    assert.equal(opened,false);
+    for (const value of [undefined,'', '{']) {
+      const pending=new AbortController();
+      let closed=false;
+      async function* source(){
+        try {
+          await Promise.resolve();
+          pending.abort();
+          if (value!==undefined) yield method==='ingestChunks'?Buffer.from(value):value;
+        } finally { closed=true; }
+      }
+      await assert.rejects(reader[method](source(),1,pending.signal),{name:'AbortError'});
+      assert.equal(closed,true);
+    }
+    assert.equal(reader.status().last,0);
+  }
+});
+
+test('revocation during EOF or iterator cleanup cannot acknowledge a JSONL batch',async t=>{
+  const db=memory(t);
+  for (const method of ['ingestChunks','ingestLines']) {
+    for (const malformed of [false,true]) {
+      const policy=grant();
+      const reader=collector({...input,db,policy});
+      async function* source(){
+        try {
+          if (malformed) yield method==='ingestChunks'?Buffer.from('{\n'):'{';
+        } finally { policy.revoke(); }
+      }
+      await assert.rejects(reader[method](source()),/policy denied/);
+    }
+  }
+});
+
+test('an abort at EOF preserves committed records for a deduplicated retry',async t=>{
+  const db=memory(t),stop=new AbortController();
+  const approvals=[];
+  const reader=collector({...input,db,policy:grant(),approve:({seq})=>{approvals.push(seq);return true;}});
+  const line=Buffer.from(JSON.stringify(event('accepted'))+'\n');
+  async function* source(){
+    yield line;
+    stop.abort();
+  }
+  await assert.rejects(reader.ingestChunks(source(),1,stop.signal),{name:'AbortError'});
+  assert.equal(reader.status().through,1);
+  const replay=await reader.ingestChunks([line]);
+  assert.equal(replay.duplicate,1);
+  assert.equal(replay.consumedBytes,line.length);
+  assert.deepEqual(approvals,[1]);
+});

@@ -103,6 +103,7 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
     if (action==='create' || action==='upload') access.require('tombstone','send');
   }
   async function withdraw(target,{epoch,signingKey}) {
+    const requireGeneration=vault.guardGeneration();
     revision(db,space);
     authorize(target,epoch,'create');
     const source=stored.get(space,target)?.envelope;
@@ -115,6 +116,7 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
     authorize(target,epoch,'create');
     access.require(header.kind,'read');
     revision(db,space);
+    requireGeneration();
     db.exec('BEGIN IMMEDIATE');
     let added;
     try {
@@ -172,6 +174,7 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
     });
   }
   async function performUpload(envelope,timing) {
+    const requireGeneration=vault.guardGeneration();
     revision(db,space);
     requireValid(typeof envelope === 'string' && envelope.length <= maxEnvelope);
     const header = decodeProtectedHeader(envelope);
@@ -183,6 +186,8 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
     const digest = hash(envelope);
     revision(db,space);
     requireValid(!withdrawn(db,space,digest));
+    requireGeneration();
+    // Once dispatched, preserve the receipt even if the next batch item is blocked.
     const res = await request('append',envelope);
     requireValid([200,201].includes(res.status));
     const receipt = await readBody(res,4096,true);
@@ -209,13 +214,18 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
     return receipt;
   }
   async function flush() {
+    const requireGeneration=vault.guardGeneration();
     access.requireRead();
     // Never send a legacy envelope or an envelope intended for a different project.
     let count = 0;
     revision(db,space);
     const seen = db.prepare('SELECT 1 FROM vault_sent WHERE space=? AND digest=?');
     for (const {marker,envelope} of db.prepare('SELECT marker,envelope FROM vault_withdrawals WHERE space=? AND envelope IS NOT NULL').all(space)) {
-      if (!seen.get(space,marker)) { await upload(envelope); count++; }
+      if (!seen.get(space,marker)) {
+        await upload(envelope);
+        requireGeneration();
+        count++;
+      }
     }
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vault_events'").get()) return count;
     // Do not hold a read snapshot across network calls or key operations.
@@ -232,6 +242,7 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
       if (header.space === undefined) throw new Error('Legacy record has no space; migrate separately before sync');
       if (header.space !== space || withdrawn(db,space,hash(envelope)) || seen.get(space,hash(envelope))) continue;
       await upload(envelope);
+      requireGeneration();
       count++;
     }
     return count;
@@ -250,24 +261,28 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
       return {digest,seq};
     });
   }
-  async function ingest(page,pin=null) {
+  async function ingest(page,requireGeneration,pin=null) {
     for (const {digest,seq} of page) {
       access.requireRead();
+      requireGeneration();
       const res = await request('object/'+digest);
       requireValid(res.status === 200);
       const envelope = await readBody(res,maxEnvelope);
+      requireGeneration();
       requireValid(hash(envelope) === digest);
       const header = decodeProtectedHeader(envelope);
       requireValid(header.space === space);
       access.require(header.kind,'read');
       const target=await inspect(header,envelope,'pull');
       access.require(header.kind,'read');
+      requireGeneration();
       commit(seq,digest,envelope,target,pin);
     }
     return page.length;
   }
   let checkedPrefix=false;
   async function pullPage() {
+    const requireGeneration=vault.guardGeneration();
     access.requireRead();
     revision(db,space);
     if (!checkedPrefix) {
@@ -276,10 +291,11 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
     }
     const last=cursor();
     const page=await pageAfter(last);
+    requireGeneration();
     if (page.length===0) {
       requireValid(!db.prepare('SELECT 1 FROM vault_receipts WHERE space=? AND seq>?').get(space,last));
     }
-    return ingest(page);
+    return ingest(page,requireGeneration);
   }
 
   // A backup index must be stored independently of the relay. It covers
@@ -295,7 +311,7 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
     }
     return digests;
   }
-  async function verify(digests,purpose) {
+  async function verify(digests,purpose,requireGeneration) {
     const counts={record:0,attachment:0};
     for (const digest of new Set(digests)) {
       access.requireRead();
@@ -311,17 +327,19 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
       const target=await inspect(header,envelope,purpose);
       if (target) requireValid(withdrawn(db,space,target));
       permitted();
+      requireGeneration();
       if (target) counts.tombstone=(counts.tombstone ?? 0)+1;
       else if (!withdrawn(db,space,digest)) counts[header.kind]++;
     }
     return counts;
   }
   async function recoveryIndex() {
+    const requireGeneration=vault.guardGeneration();
     access.requireRead();
     const version=revision(db,space);
     const digests=localIndex();
     requireValid(digests.length>0);
-    await verify(digests,'export');
+    await verify(digests,'export',requireGeneration);
     access.requireRead();
     for (const {seq,digest} of db.prepare('SELECT seq,digest FROM vault_receipts WHERE space=?').iterate(space)) {
       requireValid(digests[seq-1]===digest);
@@ -340,16 +358,20 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
       }
     }
     requireValid(revision(db,space)===version && cursor()===digests.length);
+    requireGeneration();
     return Object.freeze({version:1,space,digests:Object.freeze(digests)});
   }
   // The independent authority signs a commitment to the whole ordered log.
   async function signedRecoveryIndex(key) {
+    const requireGeneration=vault.guardGeneration();
     const version=revision(db,space);
     const index=await recoveryIndex();
+    requireGeneration();
     const bytes=await webcrypto.subtle.sign('Ed25519',key,recoveryCommitment(space,index.digests));
     const signature=Buffer.from(bytes).toString('base64url');
     access.requireRead();
     requireValid(revision(db,space)===version && cursor()===index.digests.length);
+    requireGeneration();
     return Object.freeze({...index,signature});
   }
 
@@ -460,10 +482,10 @@ export function syncStore({db, vault, privateKey, request, policy, authorizeDele
       requireValid(page.length>0 && page.every(({digest,seq})=>digest===digests[seq-1]));
       await refresh();
       current();
-      await ingest(page.filter(({seq})=>seq>existing),pin);
+      await ingest(page.filter(({seq})=>seq>existing),requireGeneration,pin);
       offset+=page.length;
     }
-    const counts=await verify(digests,'pull');
+    const counts=await verify(digests,'pull',requireGeneration);
     await refresh();
     access.requireRead();
     db.exec('BEGIN IMMEDIATE');

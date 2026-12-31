@@ -231,3 +231,75 @@ test('upload acknowledgements are sparse but fence conflicting positions across 
   db.prepare('DELETE FROM vault_duplicates WHERE seq=2').run();
   await assert.rejects(connect(()=>assert.fail('gap should stop requests')).pullPage(),/rejected/);
 });
+
+// Simulate a rotation between a successful vault read and its caller resuming.
+function rotateAfterRead(vault,policy,remaining=1) {
+  return {...vault,async readRecord(...args) {
+    const bytes=await vault.readRecord(...args);
+    if (--remaining===0) {
+      await vault.rotate({...policy,epoch:3});
+    }
+    return bytes;
+  }};
+}
+
+test('rotation after inspection prevents a stale dispatch',async t=>{
+  const {access,policy,objects,connect,db}=await fixture(t);
+  let sent=0;
+  const store=connect(async(_,body)=>Response.json({seq:++sent,digest:digest(body)}),
+    rotateAfterRead(access,policy));
+  await assert.rejects(store.upload(objects[0]),/policy changed/);
+  assert.equal(sent,0);
+  assert.equal(db.prepare('SELECT count(*) n FROM vault_sent').get().n,0);
+});
+
+test('rotation before inbox commit preserves the cursor for a fresh pull',async t=>{
+  const {access,policy,objects,connect}=await fixture(t);
+  const request=async path=>path==='after/0'
+    ? Response.json([{seq:1,digest:digest(objects[0])}]) : new Response(objects[0]);
+  const store=connect(request,rotateAfterRead(access,policy));
+  await assert.rejects(store.pullPage(),/policy changed/);
+  assert.equal(store.cursor(),0);
+  assert.equal(await store.pullPage(),1);
+  assert.equal(store.cursor(),1);
+});
+
+test('an export cannot return an index verified across a rotation',async t=>{
+  const {access,policy,objects,connect}=await fixture(t);
+  const request=async path=>path==='after/0'
+    ? Response.json(objects.map((body,i)=>({seq:i+1,digest:digest(body)})))
+    : new Response(objects.find(body=>path==='object/'+digest(body)));
+  assert.equal(await connect(request).pullPage(),2);
+  const store=connect(request,rotateAfterRead(access,policy,2));
+  await assert.rejects(store.recoveryIndex(),/policy changed/);
+});
+
+test('batch rotation preserves the in-flight receipt but stops the next dispatch',async t=>{
+  const {access,policy,connect,db}=await fixture(t);
+  let sent=0;
+  const store=connect(async(_,body)=>{
+    if (!sent) await access.rotate({...policy,epoch:3});
+    return Response.json({seq:++sent,digest:digest(body)});
+  });
+  await assert.rejects(store.flush(),/policy changed/);
+  assert.equal(sent,1);
+  assert.equal(db.prepare('SELECT count(*) n FROM vault_sent').get().n,1);
+});
+
+test('a failed rotation while awaiting a page stops object requests until retry',async t=>{
+  const {access,policy,objects,connect}=await fixture(t);
+  let reads=0;
+  const store=connect(async path=>{
+    if (path==='after/0') {
+      if (reads++===0) await assert.rejects(access.rotate(policy));
+      return Response.json([{seq:1,digest:digest(objects[0])}]);
+    }
+    reads++;
+    return new Response(objects[0]);
+  });
+  await assert.rejects(store.pullPage(),/policy changed/);
+  assert.equal(reads,1);
+  assert.equal(store.cursor(),0);
+  assert.equal(await store.pullPage(),1);
+  assert.equal(reads,3);
+});

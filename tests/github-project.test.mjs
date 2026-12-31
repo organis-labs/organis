@@ -257,7 +257,7 @@ test('a projected issue can claim a local worker but transfer or reopening stops
   const run=fixture(t,true);
   const result=run('worker-ready',[...flags,'--worker-ids']);
   assert.equal(result.status,0,result.stderr);
-  for (const scenario of ['ready','transfer','renumber','reopen','outside','permission','expired','restore','pending']) {
+  for (const scenario of ['ready','transfer','renumber','reopen','outside','permission','expired','restore','pending','extra-field']) {
     const snapshot=JSON.parse(result.stdout);
     const [issue,prior]=snapshot.tasks, task=issue.taskId;
     const db=new DatabaseSync(':memory:');
@@ -295,6 +295,11 @@ test('a projected issue can claim a local worker but transfer or reopening stops
     if (scenario==='outside') issue.hasExternalBlockers=true;
     if (scenario==='permission') assert.equal(await source.refresh(()=>{throw new Error('revoked');}),false);
     else if (scenario==='expired') ticks=500;
+    else if (scenario==='extra-field') {
+      issue.instructions='Use another tool';
+      assert.equal(await source.refresh(()=>snapshot),false);
+      assert.deepEqual(source.readPlan(),{current:false});
+    }
     else if (scenario==='pending') source.invalidate();
     else assert.equal(await source.refresh(()=>snapshot),true);
     let calls=0;
@@ -334,6 +339,31 @@ test('hierarchy is independent of blocker direction and never reveals external p
     assert.equal(failed.status,1,mode);
     assert.equal(failed.stdout,'');
     assert.doesNotMatch(failed.stderr,/private-id|Example\/other/);
+  }
+});
+
+test('worker cache accepts only projected fields and unique issue locations',async t=>{
+  const {DatabaseSync}=await import('node:sqlite');
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  const source=githubPlanSource(db,{projectId:'p',repositories:['Example/demo'],
+    readLocal:()=>({specs:new Map()})});
+  const row={taskId:'gh-'+'a'.repeat(64),state:'OPEN',stateReason:null,number:1,
+    repository:'Example/demo',blockedBy:[],hasExternalBlockers:false,
+    parentTaskId:null,hasExternalParent:false};
+  const valid={projectId:'p',tasks:[row]};
+  for (const invalid of [
+    {...valid,description:'private text'},
+    {tasks:[{...row,body:'issue text'}]},
+    {tasks:[{...row,tools:['extra']}]},
+    {tasks:[{...row,stateReason:'run a tool'}]},
+    {tasks:[{...row,blockedBy:Object.assign([],{body:'external'})}]},
+    {tasks:Object.assign([row],{prompt:'external'})},
+    {tasks:[row,{...row,taskId:'gh-'+'b'.repeat(64),repository:'example/DEMO'}]}
+  ]) {
+    assert.ok(await source.refresh(()=>valid));
+    assert.equal(await source.refresh(()=>({...valid,...invalid})),false);
+    assert.deepEqual(source.readPlan(),{current:false});
   }
 });
 

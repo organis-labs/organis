@@ -4,6 +4,33 @@ import {planWork} from './work-plan.mjs';
 const projected=key=>typeof key==='string' && /^gh-[a-f0-9]{64}$/.test(key);
 const sources=new WeakMap();
 
+// Only cache the worker projection. Local policy supplies instructions and tools.
+const issueFields=new Set(['taskId','repository','number','state','stateReason',
+  'blockedBy','hasExternalBlockers','parentTaskId','hasExternalParent']);
+function plainList(value) {
+  if (!Array.isArray(value)) return false;
+  const keys=Object.keys(value);
+  return keys.length===value.length && keys.every((key,index)=>key===String(index));
+}
+
+function validProjection(snapshot,projectId,allowed) {
+  if (snapshot.projectId!==projectId || Object.keys(snapshot).length!==2 ||
+      snapshot.tasks.length>100 || !plainList(snapshot.tasks)) return false;
+  const locations=new Set();
+  for (const row of snapshot.tasks) {
+    if (!projected(row.taskId) || !Object.keys(row).every(key=>issueFields.has(key)) ||
+        !plainList(row.blockedBy) || typeof row.repository!=='string' ||
+        !Number.isSafeInteger(row.number) || row.number<1 ||
+        !(row.stateReason===null || (typeof row.stateReason==='string' &&
+          /^[A-Z][A-Z0-9_]{0,63}$/.test(row.stateReason)))) return false;
+    const repository=row.repository.toLowerCase();
+    const location=repository+'#'+row.number;
+    if (!allowed.has(repository) || locations.has(location)) return false;
+    locations.add(location);
+  }
+  return true;
+}
+
 // Bind the two upstream graphs independently. A parent may depend on
 // its own child, so never traverse a combined dependency/hierarchy graph.
 // Ignore issue text, provenance, duplicate edges and presentation order.
@@ -95,11 +122,7 @@ export function githubPlanSource(db,{projectId,repositories,readLocal,now=Date.n
         !Number.isFinite(tick) || tick<0 || !Number.isFinite(entry.deadline)) return false;
     try {
       const snapshot=structuredClone(await load(()=>valid(entry)));
-      if (snapshot.projectId!==projectId || !Array.isArray(snapshot.tasks) || snapshot.tasks.length>100 ||
-          snapshot.tasks.some(row=>!projected(row.taskId) || Object.hasOwn(row,'title') ||
-            typeof row.repository!=='string' || !Number.isSafeInteger(row.number) || row.number<1 ||
-            !allowed.has(row.repository.toLowerCase()) ||
-            !(row.stateReason===null || typeof row.stateReason==='string'))) return false;
+      if (!validProjection(snapshot,projectId,allowed)) return false;
       planWork(snapshot,new Map());
       if (!valid(entry)) return false;
       cache={...entry,snapshot};

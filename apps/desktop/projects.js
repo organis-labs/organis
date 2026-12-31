@@ -395,7 +395,12 @@ function clearBrief(reset=false) {
   }
   briefButton.disabled=briefPath.disabled;
 }
-projectApi.onConceal?.(()=>{
+function concealProjectViews() {
+  if (!alertPanel.hidden) {
+    resetAlerts();
+    alertButton.disabled=false;
+  }
+  briefPath.value='.';
   concealDevices();
   concealSessions();
   clearBrief();
@@ -403,6 +408,11 @@ projectApi.onConceal?.(()=>{
     resetTask();
     enableTask();
   }
+}
+projectApi.onConceal?.(concealProjectViews);
+const projectTools=document.querySelector('#workspace');
+projectTools.addEventListener('toggle',()=>{
+  if (!projectTools.open) concealProjectViews();
 });
 briefPath.addEventListener('input',()=>clearBrief());
 document.addEventListener?.('visibilitychange',()=>{if(document.hidden) clearBrief();});

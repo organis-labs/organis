@@ -105,6 +105,8 @@ app.whenReady().then(async()=>{
       }
       throw new Error('Expected panel did not render');
     }
+    el('workspace').querySelector('summary').click();
+    if (!el('workspace').open) throw new Error('Project tools did not open');
     const select = el('saved-project');
     await until(()=>select.options.length===2 && !select.disabled);
     select.selectedIndex=1;
@@ -564,6 +566,60 @@ app.whenReady().then(async()=>{
       throw new Error('Unexpected page two evidence');
   })()`);
   console.log('Older summary and scoped evidence verified on page two');
+  // Same HEAD and relative folder, separate registrations and realms.
+  git('-c','user.name=Example','-c','user.email=fixture@example.invalid','commit','-qm','fixture');
+  const head=git('rev-parse','HEAD').toString().trim();
+  const sibling=path.join(root,'sibling');
+  git('worktree','add','-q','-b','side',sibling);
+  mkdirSync(path.join(sibling,'src'));
+  const other=await registry.addProject(sibling);
+  await registry.bindCheckout(other.id,randomUUID());
+  await win.webContents.executeJavaScript(`(async()=>{
+    const el=id=>document.getElementById(id);
+    const select=el('saved-project'), task=el('task-details'), brief=el('brief-details');
+    const tools=el('workspace');
+    async function wait(check,label) {
+      for (let i=0;i<150;i++) {
+        if (check()) return;
+        await new Promise(resolve=>setTimeout(resolve,30));
+      }
+      throw new Error('Missing worktree state: '+label);
+    }
+    el('refresh-projects').click();
+    await wait(()=>select.options.length===3 && !select.disabled,'registration');
+    for (const original of [true,false,true]) {
+      select.value=original?'${id}':'${other.id}';
+      select.dispatchEvent(new Event('change'));
+      if (!task.hidden || !brief.hidden || task.textContent || brief.textContent)
+        throw new Error('Previous checkout details survived a switch');
+      await wait(()=>!select.disabled && !el('view-task').disabled,'selection');
+      el('brief-path').value='src';
+      el('view-brief').click();
+      el('view-task').click();
+      await wait(()=>!task.hidden && !brief.hidden,'history');
+      const checks={
+        head:task.textContent.includes('${head}'),
+        branch:task.textContent.includes(original?'main':'side'),
+        status:task.textContent.includes(original?'Changes detected':'No changes reported by Git'),
+        guide:brief.textContent.includes('CLAUDE.md')===original,
+        history:brief.textContent.includes('No saved handoffs for this folder.')!==original,
+        // The full task intentionally shows its own rationale. The folder
+        // summary and the unrelated registration must never include it.
+        rationale:task.textContent.includes('PRIVATE_REASON')===original,
+        redaction:!brief.textContent.includes('PRIVATE_') &&
+          !task.textContent.replaceAll('PRIVATE_REASON','').includes('PRIVATE_')
+      };
+      for (const [name,ok] of Object.entries(checks)) {
+        if (!ok) throw new Error('Checkout evidence mismatch: '+original+' '+name);
+      }
+    }
+    tools.querySelector('summary').click();
+    await wait(()=>task.hidden && brief.hidden,'collapse');
+    tools.querySelector('summary').click();
+    if (task.textContent || brief.textContent || el('brief-path').value!=='.')
+      throw new Error('Reopened tools retained checkout evidence');
+  })()`);
+  console.log('Same-HEAD worktrees isolated across selection and collapse');
   win.destroy();
   app.quit();
 }).catch(error=>{console.error(error);app.exit(1);});

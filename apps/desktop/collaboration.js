@@ -11,6 +11,8 @@
   const prompt = /** @type {HTMLTextAreaElement} */ (document.querySelector('#codex-prompt'));
   const composer = /** @type {HTMLFormElement} */ (document.querySelector('#codex-question'));
   const codexActions = /** @type {HTMLElement} */ (document.querySelector('#chat-submit'));
+  const reopen = field('reopen');
+  let concealed = false;
   const launchError = field('launch-error');
   const roomSelect = /** @type {HTMLSelectElement} */ (document.querySelector('#room-select'));
   const roomName = /** @type {HTMLInputElement} */ (document.querySelector('#room-name'));
@@ -90,7 +92,7 @@
     room.hidden = !task;
     const selected = selectedRoom();
     const running = Boolean(task && !terminal.has(task.phase));
-    const roomControlsLocked = !roomState || running || Boolean(pending || cancelling);
+    const roomControlsLocked = concealed || !roomState || running || Boolean(pending || cancelling);
     roomSelect.value = selected?.id ?? '';
     roomSelect.disabled = roomControlsLocked || roomState?.rooms.length === 0;
     roomName.disabled = createRoomButton.disabled = roomControlsLocked;
@@ -100,9 +102,15 @@
     addMember.claude.disabled = addMember.codex.disabled = roomControlsLocked;
     const labels = [selected?.participants.claude && 'Claude (lead)', selected?.participants.codex && 'Codex'].filter(Boolean);
     write(roomMembers, labels.length ? labels.join(' · ') : 'No participants yet');
-    prepare.disabled = Boolean(task || pending || !selected?.participants.claude || !selected.participants.codex);
-    codexActions.inert = running || pending === 'prepare';
+    prepare.disabled = concealed || Boolean(task || pending || !selected?.participants.claude || !selected.participants.codex);
+    codexActions.inert = concealed || running || pending === 'prepare';
     if (!task) {
+      // Hiding the section alone leaves file contents in the DOM.
+      for (const name of ['attempt', 'status', 'target', 'request', 'summary', 'instructions',
+        'criteria', 'current', 'review-criteria', 'original', 'replacement', 'applied',
+        'test-revision', 'test-records', 'verdict', 'review-summary', 'runs', 'error']) {
+        write(field(name));
+      }
       delete room.dataset.phase;
       return;
     }
@@ -186,7 +194,7 @@
   }
 
   async function refresh() {
-    if (refreshing) return;
+    if (concealed || refreshing) return;
     refreshing = true;
     const version = generation;
     try {
@@ -207,7 +215,7 @@
 
   /** @param {string} action @param {() => ReturnType<typeof api.status>} operation */
   async function perform(action, operation) {
-    if (pending || cancelling) return;
+    if (concealed || pending || cancelling) return;
     pending = action;
     const version = ++generation;
     setError();
@@ -218,7 +226,8 @@
     } catch (error) {
       if (version === generation) setError(/** @type {Error} */ (error).message);
     } finally {
-      generation++;
+      if (!concealed) generation++;
+      if (concealed && pending === 'room') reopen.disabled = false;
       pending = undefined;
       render();
       void refresh();
@@ -227,6 +236,7 @@
 
   /** @param {import('../../packages/runtime/src/collaboration-types.mjs').CollaborationRooms} state */
   function setRooms(state) {
+    if (concealed) return;
     const changedRoom = state.selectedRoomId !== roomState?.selectedRoomId;
     roomState = state;
     const placeholder = new Option('No room selected', '');
@@ -297,16 +307,16 @@
   field('cancel').addEventListener('click', async () => {
     if (!task || cancelling) return;
     cancelling = true;
-    generation++;
+    const version = ++generation;
     setError();
     render();
     try {
       const snapshot = await api.cancel(task.id, task.attempt);
-      if (snapshot !== undefined) update(snapshot);
+      if (version === generation && snapshot !== undefined) update(snapshot);
     } catch (error) {
-      setError(/** @type {Error} */ (error).message);
+      if (version === generation) setError(/** @type {Error} */ (error).message);
     } finally {
-      generation++;
+      if (!concealed) generation++;
       cancelling = false;
       render();
       void refresh();
@@ -341,6 +351,38 @@
     event.preventDefault();
     event.stopPropagation();
   }, { capture: true });
+
+  // Conceal only the local preview. Never cancel, approve or replay a command.
+  window.organisProjects.onConceal(() => {
+    if (!task && !pending && !refreshing && !cancelling && !concealed) return;
+    generation++;
+    concealed = true;
+    setError();
+    update(null);
+    reopen.hidden = false;
+    reopen.disabled = pending === 'room';
+    write(reopen, 'Show current collaboration');
+  });
+
+  reopen.addEventListener('click', async () => {
+    if (!concealed || reopen.disabled) return;
+    const version = ++generation;
+    reopen.disabled = true;
+    try {
+      const rooms = await api.listRooms();
+      if (version !== generation) return;
+      const snapshot = await api.status();
+      if (version !== generation) return;
+      concealed = false;
+      setRooms(rooms);
+      update(snapshot);
+      reopen.hidden = true;
+    } catch {
+      if (version === generation) write(reopen, 'Unable to load collaboration. Retry');
+    } finally {
+      if (concealed && version === generation) reopen.disabled = false;
+    }
+  });
 
   render();
   void perform('room', async () => {

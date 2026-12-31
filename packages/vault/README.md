@@ -16,6 +16,10 @@ at the workspace root after npm ci.
   binds the reference, realm, project, writer and complete recipient set.
   The writer signs the serialized JWE. Size and recipient count remain visible.
 - Call await vault.rotate(nextPolicy) with the next consecutive epoch. Live reads and writes in flight or started during rotation fail, even if validation fails.
+  Transfer checks run again before dispatch, inbox and withdrawal commits,
+  and recovery index export. An append already sent cannot be recalled.
+  Its verified receipt is retained so the next flush can skip that item.
+  Rotation stops the batch before another dispatch.
   Search views lock immediately. If rotation interrupts a restore after pages
   were saved, retry with the current policy and authorized history access.
   Saved pages remain hidden until the entire index passes verification again.

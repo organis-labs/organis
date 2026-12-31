@@ -558,3 +558,18 @@ test('rotation during final confirmation keeps verified pages locked until a fre
   assert.equal((await retry.store.restore(initial)).positions,3);
   await retry.view().open();
 });
+
+test('rotation after sealing cannot commit a stale withdrawal',async t=>{
+  const {sender,feed,open,request}=await fixture(t);
+  const policy={...ids,epoch:1,writer:writer.publicKey,devices:[device.publicKey],recovery:recovery.publicKey};
+  const receiver=await createVault(policy);
+  const source=open('source',()=>true,request,undefined,{...receiver,async seal(...args) {
+    const envelope=await receiver.seal(...args);
+    await receiver.rotate({...policy,epoch:2});
+    return envelope;
+  }});
+  const target=digest(feed[0]);
+  await assert.rejects(source.store.withdraw(target,credentials),/policy changed/);
+  assert.equal(sender.db.prepare('SELECT count(*) n FROM vault_withdrawals').get().n,0);
+  assert.equal((await sender.store.withdraw(target,credentials)).duplicate,false);
+});

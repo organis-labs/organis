@@ -6,9 +6,10 @@ const {randomUUID} = require('node:crypto');
 const {tmpdir} = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert/strict');
-const root = mkdtempSync(path.join(tmpdir(),'organis-history-smoke-'));
+const parentDir = process.env.ORGANIS_SMOKE_PARENT;
+const root = mkdtempSync(path.join(parentDir || tmpdir(),'organis-history-smoke-'));
 app.setPath('userData',path.join(root,'profile'));
-app.on('quit',()=>rmSync(root,{recursive:true,force:true}));
+if (!parentDir) app.on('quit',()=>rmSync(root,{recursive:true,force:true}));
 app.whenReady().then(async()=>{
   const {ProjectRegistry} = await import('../packages/runtime/src/projects.mjs');
   const workspace = path.join(root,'repo'), stateDir = path.join(root,'state');

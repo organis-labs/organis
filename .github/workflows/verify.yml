@@ -98,6 +98,10 @@ jobs:
           sudo apparmor_parser -r /etc/apparmor.d/organis-ci
       - name: Runtime, CLI and updater tests
         run: npm test
+      - name: Verify offline worktree switching in Electron
+        if: runner.os != 'Linux' && contains(fromJSON(needs.affected.outputs.apps), 'desktop')
+        timeout-minutes: 4
+        run: node scripts/smoke-project-links.mjs
       - name: Verify packaged desktop and standalone CLI
         env:
           AFFECTED_APPS: ${{ needs.affected.outputs.apps }}

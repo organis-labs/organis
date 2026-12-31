@@ -113,7 +113,9 @@ or if a read stalls for five seconds. Late replies cannot reopen it.
 A read error replaces previous details and stops automatic refresh.
 
 Run `node --test tests/{project-links,task-memory,fleet,desktop-handoff}.test.mjs`
-and `node_modules/.bin/electron tests/project-links-smoke.cjs` on macOS.
+on macOS. Run `node scripts/smoke-project-links.mjs` on macOS or Windows to
+exercise two worktrees at the same commit in a temporary Electron profile.
+The launcher waits for Electron to exit before removing the profile.
 
 ## Recall saved decisions
 

@@ -86,10 +86,10 @@ const p = JSON.parse(process.argv[1]);
 const { LocalRuntime } = await import(p.url);
 const say = value => new Promise(resolve => process.stdout.write(JSON.stringify(value) + '\\n', resolve));
 const rt = new LocalRuntime({ stateDir: p.stateDir });
-for (;;) {
-  const remaining = p.barrier - Date.now();
-  if (remaining <= 0) break;
-  if (remaining > 25) await new Promise(resolve => setTimeout(resolve, 5));
+const input = process.stdin[Symbol.asyncIterator]();
+if (p.barrier) {
+  await say({ ready: true });
+  if ((await input.next()).done) throw new Error('Missing start signal');
 }
 let out;
 try {
@@ -101,7 +101,7 @@ try {
 await say(out);
 if (out.ok) {
   if (p.mode === 'wait') {
-    await new Promise(resolve => { process.stdin.once('data', resolve); process.stdin.once('end', resolve); });
+    await input.next();
     await rt.cancel(out.runId).catch(() => {});
   }
   const final = await rt.wait(out.runId, { timeoutMs: 20000 }).catch(error => ({ state: 'error:' + error.code }));
@@ -112,7 +112,7 @@ process.exit(0);
 `;
 
 const helperParams = (stateDir, workspace, extra = {}) => ({
-  url: EXECUTION_URL, stateDir, workspace, mode: 'complete', durationMs: 300, barrier: 0, ...extra
+  url: EXECUTION_URL, stateDir, workspace, mode: 'complete', durationMs: 300, barrier: false, ...extra
 });
 
 const readyEvent = (runtime, id) => runtime.events(id).find(event => event.type === 'fixture_ready');
@@ -231,21 +231,30 @@ test('d. concurrent processes cannot create two owners', OPTIONS, async t => {
   const stateDir = h.dir('organis-rt-');
   const reader = h.runtime(stateDir);
   const ws = h.dir('organis-rt-');
-  const barrier = Date.now() + 2500;
-  const workers = [h.helper(HELPER, helperParams(stateDir, ws, { barrier, commandId: randomId() })),
-    h.helper(HELPER, helperParams(stateDir, ws, { barrier, commandId: randomId() }))];
+  async function contenders(workspace, mode, ids) {
+    const pair = ids.map(commandId =>
+      h.helper(HELPER, helperParams(stateDir, workspace, { barrier: true, mode, commandId })));
+    const ready = await Promise.all(pair.map(worker => worker.next()));
+    assert.deepEqual(ready, [{ ready: true }, { ready: true }]);
+    for (const worker of pair) worker.child.stdin.write('start\n');
+    return pair;
+  }
+  // Keep ownership live until both processes have attempted the claim.
+  const workers = await contenders(ws, 'wait', [randomId(), randomId()]);
   const results = await Promise.all(workers.map(worker => worker.next()));
   assert.equal(results.filter(result => result.ok).length, 1, JSON.stringify(results));
   const loser = results.find(result => !result.ok);
   assert.equal(loser.code, 'WORKSPACE_BUSY');
   assert.equal(reader.listRuns().length, 1);
+  const winner = results.findIndex(result => result.ok);
+  await waitReady(reader, results[winner].runId);
+  workers[winner].stop();
+  assert.deepEqual(await workers[winner].next(), { final: 'cancelled' });
   for (const worker of workers) await worker.exited;
 
   const ws2 = h.dir('organis-rt-');
   const commandId = randomId();
-  const barrier2 = Date.now() + 2500;
-  const dupes = [h.helper(HELPER, helperParams(stateDir, ws2, { barrier: barrier2, commandId })),
-    h.helper(HELPER, helperParams(stateDir, ws2, { barrier: barrier2, commandId }))];
+  const dupes = await contenders(ws2, 'complete', [commandId, commandId]);
   const outcomes = await Promise.all(dupes.map(worker => worker.next()));
   assert.ok(outcomes.every(outcome => outcome.ok), JSON.stringify(outcomes));
   assert.equal(outcomes.filter(outcome => outcome.duplicate).length, 1, JSON.stringify(outcomes));

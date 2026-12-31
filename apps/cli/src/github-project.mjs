@@ -233,11 +233,25 @@ export function githubWorkerController(db, args, config) {
       const controller=new AbortController();
       pending=controller;
       const timer=setTimeout(()=>controller.abort(),maxAgeMs);
+      let watch;
       try {
-        return await source.refresh(current=>loadTasks({login,number:Number(number)},allowed,
-          options.values.organization===true,true,options.values.hierarchy===true,
-          {current,signal:controller.signal}));
+        return await source.refresh(current=>{
+          // A peer can revoke this revision while gh is waiting on the network.
+          // Abort the child even when no response arrives to run the next guard.
+          watch=setInterval(()=>{
+            try {
+              if (current()) return;
+            } catch {
+              // An unavailable authority cannot confirm this read.
+            }
+            controller.abort();
+          },250);
+          return loadTasks({login,number:Number(number)},allowed,
+            options.values.organization===true,true,options.values.hierarchy===true,
+            {current,signal:controller.signal});
+        });
       } finally {
+        clearInterval(watch);
         clearTimeout(timer);
         if (pending===controller) pending=undefined;
       }

@@ -461,11 +461,12 @@ test('a stalled project read can be cancelled, superseded or invalidated by a pe
     import {existsSync,readFileSync,writeFileSync,unlinkSync} from 'node:fs';
     import {setTimeout as wait} from 'node:timers/promises';
     import {githubWorkerController} from ${JSON.stringify(url)};
-    const db=new DatabaseSync(':memory:');
+    const db=new DatabaseSync('plan.db');
+    const peerDb=new DatabaseSync('plan.db');
     const config={projectId:'p',readLocal:()=>({specs:new Map()})};
     const args=['example','12','Example/demo','--read-github'];
     const source=githubWorkerController(db,args,config);
-    const peer=githubWorkerController(db,args,config);
+    const peer=githubWorkerController(peerDb,args,config);
     for (const scenario of ['cancel','replace','peer']) {
       process.env.FIXTURE='worker-stalled';
       const pending=source.refresh();
@@ -476,16 +477,17 @@ test('a stalled project read can be cancelled, superseded or invalidated by a pe
         process.env.FIXTURE='worker-ready';
         assert.equal(await source.refresh(),true);
       }
-      if (scenario==='peer') {
-        peer.invalidate();
-        writeFileSync('resume','');
-      }
+      if (scenario==='peer') peer.invalidate();
+      // The peer cannot rely on the remote service sending a response.
+      const fallback=setTimeout(()=>writeFileSync('resume',''),3000);
       assert.equal(await pending,false);
+      clearTimeout(fallback);
+      assert.equal(existsSync('resume'),false,'stalled request needed a response after '+scenario);
       assert.equal(source.readPlan().current,scenario==='replace');
       assert.equal(readFileSync('requests','utf8'),'x');
       unlinkSync('requests');
     }
-    unlinkSync('resume');
+    peerDb.close();
     const bounded=githubWorkerController(db,args,{...config,maxAgeMs:50});
     assert.equal(await bounded.refresh(),false);
     assert.equal(bounded.readPlan().current,false);

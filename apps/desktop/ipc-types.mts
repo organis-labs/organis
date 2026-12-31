@@ -62,6 +62,7 @@ export type IpcHandlers<API> = {
 
 declare global {
   interface Window {
+    organisProjects: { onConceal(callback: () => void): void };
     organisExecution: ExecutionIpc;
     organisCollaboration: CollaborationIpc;
   }

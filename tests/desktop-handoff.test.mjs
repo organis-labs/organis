@@ -36,7 +36,7 @@ async function renderer(task, devices, alerts, sessions, sessionStamp) {
       get('#saved-project').value = id;
       await get('#saved-project').change();
     },
-    conceal:()=>conceal(),
+    conceal:()=>conceal(), tools:get('#workspace'), folder:get('#brief-path'),
     search: () => get('#session-search').submit({preventDefault(){}}),
     input:get('#session-query'), results:get('#session-results'), sessionStatus:get('#session-status'),
     alertButton: get('#view-alerts'), alerts: get('#alert-details'),
@@ -239,5 +239,39 @@ test('desktop separates incomplete Git coverage from visible changes',async ()=>
     await ui.button.click();
     assert.equal(ui.status.textContent.includes('Check index flags'),incompleteIndex);
     assert.ok(ui.details.children.some(item=>item.textContent===label));
+  }
+});
+
+test('closing project tools or locking drops delayed history and updates without disabling a new read', async () => {
+  for (const action of ['close', 'lock']) {
+    const history = Promise.withResolvers(), alerts = Promise.withResolvers();
+    const ui = await renderer(() => history.promise, undefined, () => alerts.promise);
+    await ui.select('example');
+    ui.folder.value = 'src';
+    ui.input.value = 'fixture';
+    const reading = ui.button.click();
+    ui.alertButton.click();
+    ui.tools.open = true;
+    ui.tools.toggle();
+    assert.equal(ui.folder.value, 'src');
+    ui.tools.open = false;
+    if (action === 'close') ui.tools.toggle();
+    else ui.conceal();
+    history.resolve(result);
+    alerts.resolve([{ticket:'stale',state:'completed',unread:false}]);
+    await reading;
+    await setImmediate();
+    assert.equal(ui.folder.value, '.');
+    assert.equal(ui.input.value, '');
+    for (const panel of [ui.details,ui.alerts]) {
+      assert.equal(panel.hidden, true);
+      assert.equal(panel.children.length, 0);
+    }
+    assert.equal(ui.button.disabled, false);
+    assert.equal(ui.alertButton.disabled, false);
+    await ui.select('rules');
+    ui.tools.toggle();
+    assert.equal(ui.button.disabled, true);
+    assert.equal(ui.alertButton.disabled, true);
   }
 });

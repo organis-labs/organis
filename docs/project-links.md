@@ -27,6 +27,13 @@ the linked project graph and up to 50 recent linked runs. They do not
 read sibling checkout notes, start an agent or grant access. The task
 field in a Markdown note is untrusted and never creates a link.
 
+In Desktop, select the registered checkout and expand **Project tools**.
+Use **View local task** to check the branch, commit and working changes.
+Use **View folder history** for local guide names and saved handoffs.
+Collapsing the tools or locking the screen clears these previews, the
+session query, device details and the updates panel. Reopen the tools and
+request a fresh view. Clearing a preview does not delete saved records.
+
 An explicit CLI Codex run can include `--task-id <uuid>`. The task must
 already belong to the selected registration's project. The creation event
 stores the binding in the run transaction. Each new run has an independent
@@ -106,7 +113,9 @@ or if a read stalls for five seconds. Late replies cannot reopen it.
 A read error replaces previous details and stops automatic refresh.
 
 Run `node --test tests/{project-links,task-memory,fleet,desktop-handoff}.test.mjs`
-and `node_modules/.bin/electron tests/project-links-smoke.cjs` on macOS.
+on macOS. Run `node scripts/smoke-project-links.mjs` on macOS or Windows to
+exercise two worktrees at the same commit in a temporary Electron profile.
+The launcher waits for Electron to exit before removing the profile.
 
 ## Recall saved decisions
 

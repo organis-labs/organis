@@ -11,7 +11,7 @@ const savedRooms = { selectedRoomId: 'room', rooms: [{ id: 'room', name: 'Saved 
 
 function renderer(api) {
   const nodes = new Map();
-  let poll;
+  let poll, conceal;
   const get = id => {
     if (!nodes.has(id)) {
       const events = new Map();
@@ -30,13 +30,13 @@ function renderer(api) {
     await setImmediate();
   };
   vm.runInNewContext(script, {
-    window: { organisCollaboration: { listRooms: async () => savedRooms, ...api } },
+    window: { organisProjects: { onConceal(fn) { conceal = fn; } }, organisCollaboration: { listRooms: async () => savedRooms, ...api } },
     document: { querySelector: get },
     Option: function Option() {},
     crypto: { randomUUID: () => 'command-id' },
     setInterval(callback) { poll = callback; }
   });
-  return { get, click, async refresh() { poll(); await setImmediate(); } };
+  return { get, click, conceal: () => conceal(), async refresh() { poll(); await setImmediate(); } };
 }
 
 test('collaboration exposes each handoff before sending and separates application, review and test evidence', async () => {
@@ -182,4 +182,77 @@ test('uncertain writes show both versions for inspection without offering anothe
   for (const field of ['apply','cancel','applied','review']) assert.equal(ui.get('#collaboration-'+field).hidden,true);
   assert.equal(ui.get('#collaboration-dismiss').hidden,false);
   assert.equal(ui.get('#collaboration-dismiss').textContent,'I checked the file');
+});
+
+const privateTask = {
+  id: 'task-private', roomId: 'room', attempt: 1, revisionLimit: 1, phase: 'completed',
+  request: 'private request', target: 'private file', message: 'private status',
+  proposal: { original: 'private original', replacement: 'private replacement' },
+  plan: { summary: 'private plan' }, review: { verdict: 'passed', summary: 'private review' },
+  tests: [{ command: 'private command', result: 'private result' }]
+};
+
+function assertCleared(ui) {
+  assert.equal(ui.get('#collaboration').hidden, true);
+  for (const field of ['request','target','status','summary','original','replacement','review-summary','test-records','runs']) {
+    assert.equal(ui.get('#collaboration-' + field).textContent, '', field);
+  }
+}
+
+test('closing a task removes the file and review from the hidden panel', async () => {
+  let state = privateTask;
+  const ui = renderer({ status: async () => state, dismiss: async () => (state = null) });
+  await setImmediate();
+  assert.equal(ui.get('#collaboration-original').textContent, 'private original');
+  await ui.click('#collaboration-dismiss');
+  assertCleared(ui);
+});
+
+test('lock clears the collaboration and late polls cannot restore it before an explicit fresh read', async () => {
+  let state = privateTask, reads = 0;
+  const ui = renderer({ status: async () => { reads++; return state; } });
+  await setImmediate();
+  const late = Promise.withResolvers();
+  state = late.promise;
+  const polling = ui.refresh();
+  ui.conceal();
+  assertCleared(ui);
+  const previous = reads;
+  late.resolve(privateTask);
+  await polling;
+  await ui.refresh();
+  assert.equal(reads, previous);
+  assertCleared(ui);
+  state = { ...privateTask, request: 'new request' };
+  await ui.click('#collaboration-reopen');
+  assert.equal(ui.get('#collaboration-request').textContent, 'new request');
+  assert.equal(ui.get('#collaboration-reopen').hidden, true);
+});
+
+test('relocking during reopen discards the response and failed reads remain concealed', async () => {
+  let state = privateTask;
+  const ui = renderer({ status: async () => state });
+  await setImmediate();
+  ui.conceal();
+  const late = Promise.withResolvers();
+  state = late.promise;
+  const read = ui.click('#collaboration-reopen');
+  await setImmediate();
+  ui.conceal();
+  const next = Promise.withResolvers();
+  state = next.promise;
+  const retry = ui.click('#collaboration-reopen');
+  await setImmediate();
+  late.resolve(privateTask);
+  await read;
+  assertCleared(ui);
+  assert.equal(ui.get('#collaboration-reopen').disabled, true);
+  next.reject(new Error('private details'));
+  await retry;
+  assertCleared(ui);
+  assert.equal(ui.get('#collaboration-reopen').disabled, false);
+  assert.doesNotMatch(ui.get('#collaboration-reopen').textContent, /private/);
+  state = null;
+  await ui.click('#collaboration-reopen');
+  assert.equal(ui.get('#prepare-collaboration').disabled, false);
 });

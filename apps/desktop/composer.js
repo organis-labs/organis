@@ -97,3 +97,20 @@ previewToggle.addEventListener('click', () => {
   renderMarkdown();
 });
 chatPrompt.addEventListener('input', renderMarkdown);
+
+// Keep the disclosure state the user chose when the window is resized.
+const workspaceTools = document.querySelector('#workspace');
+workspaceTools.open = window.matchMedia('(min-width: 940px)').matches;
+function focusProjectTool(target) {
+  workspaceTools.open = true;
+  target.focus();
+}
+
+document.querySelector('[data-tool="sessions"]').addEventListener('click', () => {
+  const search = document.querySelector('#session-query');
+  focusProjectTool(search.disabled ? document.querySelector('#task-status') : search);
+});
+document.querySelector('[data-tool="rooms"]').addEventListener('click', () => {
+  const available = document.querySelector('#room-select:enabled, #room-name:enabled');
+  focusProjectTool(available ?? document.querySelector('#rooms-heading'));
+});

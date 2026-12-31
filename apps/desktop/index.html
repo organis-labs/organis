@@ -19,23 +19,26 @@
 <body>
   <main class="chat-shell">
     <header class="chat-header">
-      <div class="chat-brand"><span aria-hidden="true">●</span><h1>Organis</h1></div>
+      <div class="chat-brand"><svg aria-hidden="true" width="28" height="28" viewBox="0 0 28 28" fill="none">
+          <rect width="28" height="28" rx="8" fill="#11634e"/>
+          <path d="M6 11 14 6l8 5-8 5z" fill="#edfff5"/><path d="m6 15 8 5 8-5" stroke="#a3e4c8" stroke-width="2.5" stroke-linejoin="round"/>
+        </svg><h1>Organis</h1></div>
+      <label class="chat-project">Project <select id="saved-project"></select></label>
       <div class="collection-controls">
         <span id="collection-status" role="status">Checking collection…</span>
         <button type="button" id="stop-collection" hidden>Stop collection</button>
       </div>
-      <label class="chat-project">Project <select id="saved-project"></select></label>
       <button type="button" id="open-settings" class="secondary">Settings</button>
     </header>
-    <div class="conversation" aria-label="Conversation">
-      <div class="conversation-content">
-        <h2>Local chat</h2>
+    <details class="workspace" id="workspace">
+      <summary>Project tools</summary>
+      <div class="workspace-body">
         <section class="handoff" aria-labelledby="handoff-heading">
           <div class="handoff-header">
             <h3 id="handoff-heading">Recent work</h3>
             <button type="button" class="secondary" id="view-task" aria-controls="task-details" disabled>View local task</button>
           </div>
-          <p id="task-status" role="status">Select a trusted project above or register one in Settings.</p>
+          <p id="task-status" role="status" tabindex="-1">Select a trusted project above or register one in Settings.</p>
           <dl id="task-details" hidden></dl>
           <form id="session-search" role="search" aria-label="Local sessions">
             <label>Local Codex sessions <input id="session-query" type="search" placeholder="Title or thread ID" maxlength="256" autocomplete="off" spellcheck="false" disabled></label>
@@ -54,6 +57,7 @@
           <button type="button" class="secondary" id="view-alerts" aria-controls="alert-details" aria-expanded="false" disabled>View updates</button>
           <section id="alert-details" aria-label="Project updates" aria-live="polite" hidden></section>
         </section>
+        <h3 id="rooms-heading" tabindex="-1">Collaboration</h3>
         <section class="room-controls" aria-label="Collaboration rooms">
           <label>Room <select id="room-select" disabled><option value="">No room selected</option></select></label>
           <form id="room-create">
@@ -66,7 +70,28 @@
             <button type="button" id="room-add-codex" class="secondary">Add Codex</button>
           </div>
         </section>
-        <p class="chat-guide" id="chat-guide">Choose a project to work with Codex. For collaboration, open a room and add Claude and Codex.</p>
+      </div>
+    </details>
+    <div class="conversation" aria-label="Conversation">
+      <div class="conversation-content">
+        <h2>Local chat</h2>
+        <div id="chat-guide" class="chat-guide">
+          <svg aria-hidden="true" width="96" height="80" viewBox="0 0 96 80" fill="none">
+            <g stroke="#20644e" stroke-width="1.6" stroke-linejoin="round">
+              <path d="m12 50 36-18 36 18-36 19z" fill="#c4e9d6"/>
+              <path d="m12 41 36-18 36 18-36 19z" fill="#fafffc"/>
+              <path d="m12 32 36-18 36 18-36 19z" fill="#e1f5e9"/>
+              <path d="m34 32 11 6 18-10" stroke-width="3" stroke-linecap="round"/>
+              <path d="M78 8v12m-6-6h12M14 12v8m-4-4h8" stroke-linecap="round"/>
+            </g>
+          </svg>
+          <h3>Where would you like to start?</h3>
+          <p>Ask Codex about your project, search local sessions, or work with Claude and Codex in a room.</p>
+          <div class="guide-actions">
+            <button type="button" aria-controls="workspace" data-tool="sessions">Find a session</button>
+            <button type="button" aria-controls="workspace" data-tool="rooms">Collaboration rooms</button>
+          </div>
+        </div>
         <p id="chat-request" aria-label="Your message" hidden></p>
         <p id="codex-turn-status" role="status"></p>
         <details id="codex-approval" hidden>
@@ -84,6 +109,7 @@
           <pre id="codex-change-replacement"></pre>
           <button id="approve-codex-change" type="button">Review and apply</button>
         </section>
+        <button id="collaboration-reopen" type="button" class="secondary" aria-controls="collaboration" hidden>Show current collaboration</button>
         <section id="collaboration" aria-labelledby="collaboration-heading" hidden>
           <header class="collaboration-header">
             <div>
@@ -181,13 +207,13 @@
           </select>
         </label>
         <div class="composer-actions">
+          <button id="prepare-collaboration" type="button" class="secondary" aria-controls="collaboration" disabled>Plan with Claude + Codex</button>
           <fieldset id="chat-submit" aria-label="Send message">
             <button id="send-codex" type="submit">Send question</button>
             <button id="propose-codex-change" type="button" hidden>Propose file change</button>
           </fieldset>
           <button id="cancel-codex-turn" type="button" class="secondary" hidden>Cancel question</button>
           <button id="discard-codex-change" type="button" class="secondary" hidden>Cancel file change</button>
-          <button id="prepare-collaboration" type="button" class="secondary" aria-controls="collaboration" disabled>Plan with Claude + Codex</button>
         </div>
       </div>
       <p id="composer-status" class="composer-status" role="status"></p>

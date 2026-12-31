@@ -57,3 +57,13 @@ recorded, Organis asks the user to check the file before starting a new task.
 A confirmed application can still be reviewed after an interruption.
 
 See the [R08 collaboration contract](room-collaboration.md) for the wider design.
+
+## After a screen lock
+
+When Desktop receives a lock, suspend or user-switch notification, it clears
+the open collaboration preview and unsaved test form, then pauses status
+polling. Choose **Show current collaboration** to reload the room list and
+task. If the read fails, the preview stays hidden until you retry.
+
+This affects the local preview only. It does not conceal chat or room names,
+revoke credentials, stop a running task or replay an action.

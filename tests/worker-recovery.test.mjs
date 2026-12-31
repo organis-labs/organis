@@ -666,13 +666,18 @@ test('recalled evidence survives critical pressure, a dropped transfer and an of
     gitPatch:'',completedTools:failed};
   assert.doesNotMatch(snapshot.conversation,/PRIVATE_COMMAND|PRIVATE_STEP/);
 
-  const {origin,task,store,handoff,blocked}=setup(t,undefined,true,undefined,
+  // Keep claim and checkpoint time independent of slow host I/O. Expiry
+  // has separate coverage. This scenario advances only on transfer events.
+  let tick=100;
+  const elapsed=()=>tick;
+  const {origin,task,store,handoff,blocked}=setup(t,elapsed,true,elapsed,
     {realmId,logicalProjectId,taskId});
   const {ticket}=handlePressure({level:'critical',at:100,treeMiB:10,
     swapMiBPerMinute:null,freeDiskMiB:100},{...monitorLimits,now:100},
     {store,task,sourceLease:origin.lease,capture:()=>snapshot});
   await assert.rejects(store.prepareAssigned(ticket,'target',{transfer:async()=>{throw new Error('offline');}}));
   assert.equal(blocked().reason,'busy');
+  tick+=100;
   const staged=await store.prepareAssigned(ticket,'target',{transfer:bytes=>{
     assert.equal(Buffer.from(bytes).includes('Retry connection'),false);
     return bytes;
@@ -699,6 +704,7 @@ test('recalled evidence survives critical pressure, a dropped transfer and an of
       execArgv:[],workerData:{file:join(root,'state','projects.sqlite'),scope:{realmId,logicalProjectId},taskId,state}
     });
   };
+  tick+=100;
   const worker=staged.launch(destination,spawn);
   t.after(()=>worker.terminate());
   const exit=once(worker,'exit');

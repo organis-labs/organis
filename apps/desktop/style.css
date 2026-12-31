@@ -1,7 +1,7 @@
 :root {
-  color-scheme: light; font-family: system-ui, sans-serif; color: #303330; background: #faf4ea;
-  --ink: #303330; --muted: #62685f; --paper: #faf4ea; --card: #fffdf8;
-  --border: #dcded4; --soft: #e7e9df; --focus: #42ac6b;
+  color-scheme: light; font-family: system-ui, sans-serif; color: var(--ink); background: var(--paper);
+  --ink: #192e27; --muted: #53665e; --paper: #fbfcfa; --card: #fff;
+  --border: #d9e2dc; --soft: #eaf1ec; --focus: #147859;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -14,21 +14,68 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 select { max-width: 100%; border: 1px solid var(--border); border-radius: 7px; padding: 7px 8px; color: var(--ink); background: var(--card); }
 textarea { color: var(--ink); }
 
-.chat-shell { height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
-.chat-header { min-width: 0; min-height: 62px; display: flex; align-items: center; gap: 18px; padding: 12px 24px; border-bottom: 1px solid var(--border); }
-.chat-header h1 { margin: 0; font-size: 22px; white-space: nowrap; letter-spacing: -.045em; }
-.chat-brand { display: flex; align-items: center; gap: 6px; }
-.chat-brand span { font-size: 13px; color: #3b7045; }
-.chat-project { min-width: 0; margin-left: auto; max-width: min(52vw, 420px); display: grid; gap: 3px; font-size: 11px; color: var(--muted); }
-.chat-project select { min-width: 0; font-size: 13px; }
-.conversation { overflow: auto; scrollbar-gutter: stable; }
-.conversation-content { width: min(760px, 100%); margin: 0 auto; padding: 34px 24px 22px; overflow-wrap: anywhere; }
+.chat-shell {
+  height: 100dvh; display: grid; grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-areas: "header" "tools" "chat" "composer";
+}
+.chat-shell > * { min-width: 0; }
+.chat-shell :is(#task-status, #rooms-heading):focus { outline: 2px solid var(--focus); outline-offset: 2px; }
+.chat-header {
+  grid-area: header; display: flex; align-items: center; gap: 20px; padding: 14px 22px;
+  border-bottom: 1px solid var(--border); background: var(--card);
+}
+.chat-header h1 { margin: 0; font-size: 21px; letter-spacing: -.045em; }
+.chat-brand { display: flex; align-items: center; gap: 9px; }
+.chat-project { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; color: var(--muted); font-size: 12px; }
+.chat-project select { width: min(100%, 340px); min-width: 0; font-size: 14px; font-weight: 550; }
+.workspace {
+  grid-area: tools; max-height: 38dvh; overflow: auto; background: #f1f5f1;
+  border-bottom: 1px solid var(--border); overflow-wrap: anywhere;
+}
+.workspace > summary {
+  cursor: pointer; padding: 12px 20px; font-size: 13px; font-weight: 600;
+  color: #225a48; outline-offset: -3px; position: sticky; top: 0; background: inherit; z-index: 1;
+}
+.workspace:not([open]):has(.handoff[data-warning]) > summary::after {
+  content: "Check project status"; margin-left: 12px; color: #85470e;
+}
+.workspace-body { padding: 0 20px 20px; }
+.workspace-body h3 { font-size: 15px; margin: 0; letter-spacing: -.02em; }
+.workspace-body input:not([type="checkbox"], [type="radio"]) { width: 100%; font-size: 13px; border-radius: 7px; border: 1px solid #c6d2ca; padding: 8px 10px; }
+.workspace-body button.secondary { background: white; border: 1px solid #c6d2ca; font-size: 12px; padding: 8px 10px; }
+.workspace-body button:enabled:hover, .secondary:enabled:hover { background: #dceae1; }
+.workspace-body :is(label, form, select) { min-width: 0; max-width: 100%; }
+.workspace-body :focus { scroll-margin-top: 60px; }
+.workspace-body [role="status"]:empty { display: none; }
+.handoff { padding: 14px 0 20px; margin-bottom: 20px; border-block: 1px solid var(--border); }
+.handoff[data-warning] { border-left: 3px solid #a55d1a; padding-left: 10px; }
+#task-status, .workspace-body [role="status"] { color: var(--muted); font-size: 13px; line-height: 1.55; }
+#view-alerts { margin-top: 6px; }
+.room-controls > label { width: 100%; }
+#room-create { width: 100%; }
+#room-create label { flex: 1 1 120px; }
+.conversation { grid-area: chat; overflow: auto; }
+.conversation-content { width: min(856px, 100%); margin: 0 auto; padding: 24px; overflow-wrap: anywhere; }
 .conversation h2 { margin: 0 0 6px; font-size: 20px; letter-spacing: -.03em; }
 .chat-guide, .conversation [role="status"] { font-size: 14px; line-height: 1.55; color: var(--muted); }
-.chat-guide { margin: 0 0 20px; }
-.handoff { margin: 14px 0; padding: 12px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
-.handoff-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.handoff h3 { margin: 0; font-size: 15px; }
+.chat-guide { text-align: center; margin: clamp(12px, 10dvh - 42px, 96px) auto 0; max-width: 390px; }
+.chat-guide h3 { color: var(--ink); margin: 10px 0; font-size: 24px; line-height: 1.2; letter-spacing: -.04em; }
+.chat-guide p { margin: 0 auto 18px; max-width: 340px; }
+.guide-actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.guide-actions button { background: white; border: 1px solid #bdcec4; color: #15583f; font-weight: 550; }
+.guide-actions button:hover { background: var(--soft); }
+@media (min-width: 940px) {
+  .chat-shell:has(.workspace[open]) {
+    grid-template-columns: clamp(312px, 27vw, 380px) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-areas: "header header" "tools chat" "tools composer";
+  }
+  .workspace[open] { border-right: 1px solid var(--border); max-height: none; border-bottom: none; }
+  .workspace > summary { padding-block: 18px; }
+}
+.handoff-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+
 .handoff p { margin: 6px 0 0; }
 .handoff dl { display: grid; grid-template-columns: minmax(80px, 22%) minmax(0, 1fr); gap: 6px 10px; margin: 12px 0 0; max-height: 32vh; overflow: auto; font-size: 14px; line-height: 1.5; }
 .handoff dt { padding-top: 2px; font-weight: 600; font-size: 12px; color: var(--muted); }
@@ -68,7 +115,20 @@ textarea { color: var(--ink); }
 #collaboration-test-form input, #collaboration-test-form textarea { width: 100%; background: var(--card); color: var(--ink); border: 1px solid var(--border); border-radius: 7px; padding: 6px 8px; }
 #collaboration-record-test { grid-column: 1 / -1; justify-self: start; }
 
-.composer { width: min(760px, calc(100% - 32px)); margin: 0 auto 18px; padding: 12px; border: 1px solid var(--border); border-radius: 13px; background: var(--card); }
+.composer {
+  grid-area: composer; width: min(808px, calc(100% - 48px)); max-height: 47dvh; overflow: auto;
+  margin: 0 auto 22px; padding: 15px; border: 1px solid #c5d4ca; border-radius: 16px;
+  background: var(--card); box-shadow: 0 4px 14px #153c2710;
+}
+.composer:focus-within { border-color: var(--focus); }
+.composer :is(label, select) { min-width: 0; }
+.composer-toolbar label { flex: 1 1 105px; }
+.composer-toolbar label:nth-child(3) { flex-basis: 170px; }
+.composer-actions { width: 100%; padding-top: 4px; align-items: center; }
+#prepare-collaboration { margin-right: auto; }
+#chat-submit button { background: #11634e; color: white; font-weight: 600; }
+#chat-submit button:enabled:hover { background: #084c3b; }
+.composer-status:empty { display: none; }
 .composer-label, .composer-toolbar { display: flex; align-items: center; gap: 8px; }
 .composer-label { justify-content: space-between; }
 .composer-label button { padding: 5px 8px; font-size: 11px; }
@@ -76,7 +136,7 @@ textarea { color: var(--ink); }
 .composer label { font-size: 12px; font-weight: 600; }
 .composer-toolbar label { display: grid; gap: 3px; }
 .composer-toolbar select { font-size: 13px; }
-#codex-prompt { display: block; width: 100%; min-height: 64px; max-height: 22vh; resize: vertical; margin: 8px 0; padding: 9px; background: transparent; border: 1px solid var(--border); border-radius: 8px; }
+#codex-prompt { display: block; width: 100%; min-height: 54px; max-height: 20vh; resize: vertical; margin: 6px 0 10px; padding: 6px 1px; background: transparent; border: 0; font-size: 15px; line-height: 1.45; }
 .composer-actions { margin-left: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .composer-actions fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .composer-status { margin: 7px 0 0; color: var(--muted); font-size: 12px; }
@@ -88,7 +148,7 @@ textarea { color: var(--ink); }
 #codex-approval-details { max-height: 280px; overflow: auto; }
 
 #settings { width: min(680px, calc(100% - 24px)); max-height: calc(100dvh - 24px); padding: 18px 22px; overflow: auto; color: var(--ink); background: var(--paper); border: 1px solid var(--border); border-radius: 14px; }
-#settings::backdrop { background: #30333055; }
+#settings::backdrop { background: #192e2755; }
 .settings-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 #settings h2 { font-size: 16px; margin: 0 0 8px; }
 #settings section { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); }
@@ -156,3 +216,25 @@ textarea { color: var(--ink); }
 .merge-review :is(input,textarea) { box-sizing: border-box; width: 100%; min-width: 0; font: inherit; }
 .merge-review textarea { resize: vertical; min-height: 3em; }
 .merge-source { width: auto; }
+
+@media (max-width: 939px) {
+  .chat-shell:has(.workspace[open]) {
+    grid-template-columns: minmax(260px, 40%) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-areas: "header header" "tools chat" "composer composer";
+  }
+  .workspace[open] { border-right: 1px solid var(--border); max-height: none; }
+  .workspace[open] ~ .composer { margin-top: 8px; }
+  .chat-guide { margin-top: 16px; }
+}
+@media (max-height: 650px) {
+  .chat-header { padding-block: 7px; }
+  .chat-guide { margin: 0 auto; }
+  .chat-guide svg, .chat-guide h3 { display: none; }
+  .chat-guide p { margin-bottom: 10px; max-width: 480px; }
+  .guide-actions button { padding-block: 6px; }
+  .conversation-content { padding-block: 10px; }
+  .composer { padding: 9px; margin-bottom: 8px; }
+  #codex-prompt { height: 54px; margin-block: 2px; }
+  .composer-toolbar { row-gap: 4px; }
+}

@@ -325,7 +325,7 @@
         <p id="execution-status" role="status" aria-live="polite">Loading saved runs…</p>
         <button id="reconcile-runs" type="button">Reconcile interrupted runs</button>
         <ol id="runs" aria-label="Saved runs"></ol>
-        <details><summary>Selected run events</summary><pre id="run-events">Select a run to view its events.</pre></details>
+        <details><summary>Selected run events</summary><p id="event-error" role="status" hidden>Events unavailable. Retrying…</p><pre id="run-events">Select a run to view its events.</pre></details>
         <p class="execution-note">Runs and events are shared with the CLI on this device. Closing the app requests cancellation of runs it owns; a persistent host comes later.</p>
       </div>
     </section>

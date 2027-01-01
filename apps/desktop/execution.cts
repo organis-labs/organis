@@ -117,7 +117,7 @@ async function createExecutionController({
     startFileChange: standalone(options => fileChange.start(options)),
     approveFileChange: standalone(id => fileChange.approve(id)),
     discardFileChange: standalone(() => fileChange.discard()),
-    events: id => runtime.events(id),
+    events: (id, after) => runtime.events(id, after),
     cancel: async options => {
       if (!options || typeof options.id !== 'string' || typeof options.commandId !== 'string') throw new Error('Invalid cancellation.');
       return runtime.cancel(options.id, { commandId: options.commandId });
@@ -125,10 +125,10 @@ async function createExecutionController({
     reconcile: () => runtime.reconcile()
   };
   for (const [name, action] of Object.entries(actions)) {
-    ipcMain.handle(`execution:${name}`, (event, input) => {
+    ipcMain.handle(`execution:${name}`, (event, ...args) => {
       if (!trustedSender(event)) throw new Error('Execution request denied');
       if (unavailable) throw unavailable;
-      return Reflect.apply(action, undefined, [input]);
+      return Reflect.apply(action, undefined, args);
     });
   }
   const collaborationChannels = {

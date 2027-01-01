@@ -20,7 +20,7 @@ export interface ExecutionIpc {
   startFileChange(input: { projectId: string; instructions: string }): Promise<(FileChange & { id: string }) | null>;
   approveFileChange(id: string): Promise<boolean>;
   discardFileChange(): Promise<boolean>;
-  events(id: string): Promise<RunEvent[]>;
+  events(id: string, after?: number): Promise<RunEvent[]>;
   cancel(input: { id: string; commandId: string }): Promise<RunSnapshot>;
   reconcile(): Promise<RunSnapshot[]>;
 }

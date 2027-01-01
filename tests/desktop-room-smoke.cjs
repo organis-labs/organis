@@ -33,7 +33,13 @@ async function smoke() {
     project: projects.find(p => p.id === projectId), paths: [], requested: {}, reason: ''
   }));
   ipcMain.handle('collection:status', () => 'off');
-  ipcMain.handle('execution:list', () => []);
+  const events = [{ runId: 'sample-a', sequence: 2, type: 'run_created' }];
+  const cursors = [];
+  ipcMain.handle('execution:list', () => [{ id: 'sample-a', state: 'running', createdAt: 0 }]);
+  ipcMain.handle('execution:events', (_, runId, after) => {
+    cursors.push(after);
+    return events.filter(event => event.runId === runId && event.sequence > after);
+  });
   ipcMain.handle('updates:status', () => ({ phase: 'disabled', currentVersion: 'test' }));
   const win = new BrowserWindow({ show: false, width: 1120, height: 780, useContentSize: true,
     webPreferences: { sandbox: true, contextIsolation: true, preload: path.join(desktop, 'preload.cjs') } });
@@ -92,7 +98,9 @@ async function smoke() {
     return el('room-results').children.length;
   })()`), 3);
   await wc.executeJavaScript(`(async () => {
+    const originalRow = el('room-results').lastElementChild;
     query('NAVIGATION');
+    if (originalRow !== el('room-results').firstElementChild) throw Error('Recreated matching room');
     el('room-search').focus();
     key('ArrowDown');
     if (!document.activeElement.matches('#room-results button')) throw Error('Keyboard focus');
@@ -101,6 +109,7 @@ async function smoke() {
     await waitFor(() => !el('room-select').disabled && !el('collaboration').hidden);
     el('room-search').focus();
     key('Escape');
+    if (originalRow !== el('room-results').firstElementChild) throw Error('Recreated selected room');
     el('room-search').blur();
     el('workspace').scrollTop = 0;
   })()`);
@@ -124,6 +133,18 @@ async function smoke() {
     el('room-results').querySelector('button').click();
     await waitFor(() => !el('room-select').disabled && el('saved-project').selectedIndex === 1);
   })()`);
+  await wc.executeJavaScript(`(async () => {
+    document.querySelector('.run-link').click();
+    await waitFor(() => el('run-events').textContent.includes('run_created'));
+    window.firstBatch = el('run-events').childNodes[1];
+  })()`);
+  events.push({ runId: 'sample-a', sequence: 7, type: 'progress' });
+  assert.equal(await wc.executeJavaScript(`(async () => {
+    await waitFor(() => el('run-events').textContent.includes('progress'));
+    if (firstBatch !== el('run-events').childNodes[1]) throw Error('Replaced initial batch');
+    return el('run-events').textContent;
+  })()`), JSON.stringify(events, null, 2));
+  assert.deepEqual(cursors.slice(0, 2), [0, 2]);
   assert.deepEqual(errors, []);
   console.log('Desktop room smoke passed', root);
 }

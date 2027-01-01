@@ -36,7 +36,7 @@ const execution = {
   startFileChange: options => invoke('execution:startFileChange', options),
   approveFileChange: id => invoke('execution:approveFileChange', id),
   discardFileChange: () => invoke('execution:discardFileChange'),
-  events: id => invoke('execution:events', id),
+  events: (id, after = 0) => invoke('execution:events', id, after),
   cancel: options => invoke('execution:cancel', options),
   reconcile: () => invoke('execution:reconcile')
 };

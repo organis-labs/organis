@@ -32,7 +32,8 @@ async function refreshRuns() {
   try {
     const runs = await execution.list();
     const signature = JSON.stringify(runs);
-    if (signature !== lastSignature) {
+    const changed = signature !== lastSignature;
+    if (changed) {
       lastSignature = signature;
       const focusedRun = document.activeElement.closest('#runs li')?.dataset.runId;
       const focusedCancel = document.activeElement.classList.contains('cancel-run');
@@ -73,16 +74,57 @@ async function refreshRuns() {
         const row = runsElement.querySelector(`[data-run-id="${CSS.escape(focusedRun)}"]`);
         (focusedCancel ? row?.querySelector('.cancel-run:not(:disabled)') ?? row?.querySelector('.run-link') : row?.querySelector('.run-link'))?.focus();
       }
-      if (selectedId) await showEvents();
     }
+    const selected = runs.find(run => run.id === selectedId);
+    if (selectedId && (changed || !eventError.hidden || selectedId !== displayedRun ||
+        (selected && !terminalStates.has(selected.state)))) await showEvents();
     setPollStatus(runs.length ? `${runs.length} saved run(s).` : 'No saved runs yet.');
   } catch (error) { setPollStatus(`Saved runs unavailable: ${error.message}`, true); }
   finally { refreshing = false; }
 }
 
+const eventPanel = document.querySelector('#run-events');
+let displayedRun;
+let lastSequence = 0;
+let eventRequest = 0;
+const eventError = document.querySelector('#event-error');
+
 async function showEvents() {
-  try { document.querySelector('#run-events').textContent = JSON.stringify(await execution.events(selectedId), null, 2); }
-  catch (error) { setActionStatus(error.message, true); }
+  const id = selectedId;
+  const request = ++eventRequest;
+  if (id !== displayedRun) {
+    displayedRun = id;
+    lastSequence = 0;
+    eventError.hidden = true;
+    eventPanel.textContent = 'Loading events…';
+  }
+  try {
+    const events = await execution.events(id, lastSequence);
+    if (request !== eventRequest || selectedId !== id) return;
+    // Sequences are shared across runs. Gaps are valid, replays are not new rows.
+    let through = lastSequence;
+    const fresh = [];
+    for (const event of events) {
+      if (event.runId !== id || !Number.isSafeInteger(event.sequence)) throw new Error('Invalid run event.');
+      if (event.sequence <= lastSequence) continue;
+      if (event.sequence <= through) throw new Error('Unordered run events.');
+      through = event.sequence;
+      fresh.push(event);
+    }
+    if (fresh.length) {
+      // Keep the closing newline and bracket in a separate node so the
+      // existing JSON stays selectable while later batches are inserted.
+      const chunk = JSON.stringify(fresh, null, 2).slice(1, -2);
+      if (!lastSequence) eventPanel.replaceChildren('[', chunk, '\n]');
+      else eventPanel.insertBefore(document.createTextNode(',' + chunk), eventPanel.lastChild);
+      lastSequence = through;
+    } else if (!lastSequence && eventPanel.textContent !== '[]') eventPanel.textContent = '[]';
+    eventError.hidden = true;
+  } catch {
+    if (request !== eventRequest || selectedId !== id) return;
+    if (!lastSequence && eventPanel.textContent) eventPanel.textContent = '';
+    eventError.hidden = false;
+  }
 }
 chooseWorkspace.addEventListener('click', async () => {
   try {

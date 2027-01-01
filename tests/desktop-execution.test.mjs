@@ -18,7 +18,9 @@ async function renderer() {
         set textContent(value) { text = value; this.writes++; },
         addEventListener(type, handler) { handlers.set(type, handler); },
         click() { return handlers.get('click')(); },
-        replaceChildren() {}, closest() { return null; }, classList: { contains: () => false }
+        replaceChildren(...parts) { text = parts.join(''); },
+        insertBefore(chunk) { text = text.slice(0, -2) + chunk + text.slice(-2); },
+        closest() { return null; }, classList: { contains: () => false }
       });
     }
     return elements.get(selector);
@@ -31,13 +33,15 @@ async function renderer() {
     async reconcile() {}
   };
   let poll;
-  runInNewContext(source, {
+  const context = {
     window: { organisExecution: api },
-    document: { querySelector: element, activeElement: element('body') },
+    document: { createTextNode: text => text, querySelector: element, activeElement: element('body') },
     crypto: { randomUUID }, setInterval: callback => { poll = callback; }
-  });
+  };
+  runInNewContext(source, context);
+  const select = id => runInNewContext('selectedId = ' + JSON.stringify(id) + '; showEvents()', context);
   await new Promise(setImmediate);
-  return { api, element, poll, status: element('#execution-status') };
+  return { api, element, poll, select, status: element('#execution-status') };
 }
 
 test('empty saved-run polls do not rewrite the unchanged live region', async () => {
@@ -90,4 +94,32 @@ test('a polling failure replaces an action success notice and then recovers', as
   api.listError = null;
   await poll();
   assert.equal(status.textContent, 'No saved runs yet.');
+});
+
+test('switching runs ignores a late response and retries from the last good sequence', async () => {
+  const { api, element, select } = await renderer();
+  const panel = element('#run-events');
+  let finish;
+  const calls = [];
+  const first = { runId: 'b', sequence: 3, type: 'started' };
+  const next = { runId: 'b', sequence: 9, type: 'completed' };
+  api.events = (id, after) => {
+    calls.push([id, after]);
+    if (id === 'a') return new Promise(resolve => { finish = resolve; });
+    if (calls.length === 2) return [first];
+    if (calls.length === 3) throw new Error('Temporary failure');
+    return [first, next];
+  };
+  const late = select('a');
+  await select('b');
+  finish([{ runId: 'a', sequence: 1 }]);
+  await late;
+  assert.equal(panel.textContent, JSON.stringify([first], null, 2));
+  await select('b');
+  assert.equal(element('#event-error').hidden, false);
+  assert.equal(panel.textContent, JSON.stringify([first], null, 2));
+  await select('b');
+  assert.equal(element('#event-error').hidden, true);
+  assert.equal(panel.textContent, JSON.stringify([first, next], null, 2));
+  assert.deepEqual(calls, [['a', 0], ['b', 0], ['b', 3], ['b', 3]]);
 });

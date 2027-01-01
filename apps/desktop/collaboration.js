@@ -136,13 +136,15 @@
     return option?.text.split(/[\\/]/).pop() ?? 'Unregistered project';
   }
 
+  /** @type {Map<string, {row: HTMLLIElement, button: HTMLButtonElement, title: HTMLSpanElement, detail: HTMLElement}>} */
+  const visibleRooms = new Map();
+
   function renderList() {
     const query = search.value.trim().toLowerCase();
     const showAll = all || !project.value;
     projectRooms.disabled = !project.value;
     projectRooms.setAttribute('aria-pressed', String(!showAll));
     localRooms.setAttribute('aria-pressed', String(showAll));
-    results.replaceChildren();
     const matches = (roomState?.rooms ?? [])
       .filter(item => (showAll || link(item.id).projectId === project.value)
         && (item.name.toLowerCase().includes(query) || item.id.toLowerCase().includes(query)))
@@ -152,21 +154,42 @@
       !roomState.rooms.length ? 'No rooms on this device. Create a room to start.' :
       !matches.length ? (query ? 'No matches. Try another name or ID.' : 'No rooms here yet. Check All local rooms.') :
       volatile ? 'Room history may not persist.' : 'Recently opened · On this device');
+    const ids = new Set(concealed ? [] : matches.map(item => item.id));
+    for (const [id, entry] of visibleRooms) {
+      if (!ids.has(id)) {
+        entry.row.remove();
+        visibleRooms.delete(id);
+      }
+    }
     if (concealed) return;
+    let cursor = results.firstElementChild;
     for (const item of matches) {
-      const row = document.createElement('li');
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.title = item.name + ' · ' + item.id;
-      if (item.id === roomState?.selectedRoomId) button.setAttribute('aria-current', 'true');
-      const title = document.createElement('span');
-      const detail = document.createElement('small');
-      title.textContent = item.name;
-      detail.textContent = projectName(link(item.id).projectId) + ' · ' + item.id.slice(0, 8);
-      button.append(title, detail);
-      button.addEventListener('click', () => openSavedRoom(item.id));
-      row.append(button);
-      results.append(row);
+      let entry = visibleRooms.get(item.id);
+      if (!entry) {
+        const row = document.createElement('li');
+        const button = document.createElement('button');
+        const title = document.createElement('span');
+        const detail = document.createElement('small');
+        button.type = 'button';
+        button.append(title, detail);
+        button.addEventListener('click', () => openSavedRoom(item.id));
+        row.append(button);
+        entry = { row, button, title, detail };
+        visibleRooms.set(item.id, entry);
+      }
+      const { row, button, title, detail } = entry;
+      if (title.textContent !== item.name) {
+        write(title, item.name);
+        button.title = item.name + ' · ' + item.id;
+      }
+      const current = item.id === roomState?.selectedRoomId;
+      if (current !== button.hasAttribute('aria-current')) {
+        if (current) button.setAttribute('aria-current', 'true');
+        else button.removeAttribute('aria-current');
+      }
+      write(detail, projectName(link(item.id).projectId) + ' · ' + item.id.slice(0, 8));
+      if (row !== cursor) results.insertBefore(row, cursor);
+      cursor = row.nextElementSibling;
     }
   }
 

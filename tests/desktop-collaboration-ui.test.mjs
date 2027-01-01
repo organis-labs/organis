@@ -16,7 +16,7 @@ function renderer(api) {
     if (!nodes.has(id)) {
       const events = new Map();
       nodes.set(id, {
-        options: [], setAttribute() {}, append() {}, focus() {}, value: '', dataset: {}, textContent: '', reset() {}, scrollIntoView() {}, replaceChildren() {},
+        options: [], insertBefore() {}, remove() {}, hasAttribute() { return false; }, setAttribute() {}, append() {}, focus() {}, value: '', dataset: {}, textContent: '', reset() {}, scrollIntoView() {}, replaceChildren() {},
         addEventListener(type, callback) { events.set(type, callback); },
         event(type, event) { return events.get(type)(event); }
       });

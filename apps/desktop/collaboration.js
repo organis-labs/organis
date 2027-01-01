@@ -88,21 +88,144 @@
     launchError.hidden = Boolean(task) || !message;
   }
 
+  // listRooms has no project metadata. Remember only IDs and local recency.
+  // A restored task takes precedence over the project selected at creation.
+  const search = /** @type {HTMLInputElement} */ (document.querySelector('#room-search'));
+  const results = /** @type {HTMLOListElement} */ (document.querySelector('#room-results'));
+  const hint = /** @type {HTMLElement} */ (document.querySelector('#room-hint'));
+  const context = /** @type {HTMLElement} */ (document.querySelector('#room-context'));
+  const localRooms = /** @type {HTMLButtonElement} */ (document.querySelector('#all-rooms'));
+  const projectRooms = /** @type {HTMLButtonElement} */ (document.querySelector('#project-rooms'));
+  const newRoom = /** @type {HTMLButtonElement} */ (document.querySelector('#new-room'));
+  /** @type {Map<string, {projectId: string, opened: number}>} */
+  const links = new Map();
+  const prefix = 'organis.room.v1.';
+  let all = false;
+  let volatile = false;
+
+  /** @param {string} id */
+  function link(id) {
+    const existing = links.get(id);
+    if (existing) return existing;
+    let value;
+    try { value = JSON.parse(localStorage.getItem(prefix + id) ?? 'null'); }
+    catch { volatile = true; }
+    const entry = {
+      projectId: typeof value?.projectId === 'string' ? value.projectId : '',
+      opened: Number.isSafeInteger(value?.opened) ? value.opened : 0
+    };
+    links.set(id, entry);
+    return entry;
+  }
+
+  /** @param {string} id @param {string} projectId @param {boolean} opened */
+  function remember(id, projectId, opened) {
+    const entry = link(id);
+    if (!opened && entry.projectId === projectId) return;
+    entry.projectId = projectId;
+    if (opened) entry.opened = Date.now();
+    try { localStorage.setItem(prefix + id, JSON.stringify(entry)); }
+    catch { volatile = true; }
+    renderList();
+  }
+
+  /** @param {string} id */
+  function projectName(id) {
+    if (!id) return 'Unassigned';
+    const option = Array.from(project.options).find(item => item.value === id);
+    return option?.text.split(/[\\/]/).pop() ?? 'Unregistered project';
+  }
+
+  function renderList() {
+    const query = search.value.trim().toLowerCase();
+    const showAll = all || !project.value;
+    projectRooms.disabled = !project.value;
+    projectRooms.setAttribute('aria-pressed', String(!showAll));
+    localRooms.setAttribute('aria-pressed', String(showAll));
+    results.replaceChildren();
+    const matches = (roomState?.rooms ?? [])
+      .filter(item => (showAll || link(item.id).projectId === project.value)
+        && (item.name.toLowerCase().includes(query) || item.id.toLowerCase().includes(query)))
+      .sort((a, b) => link(b.id).opened - link(a.id).opened);
+    write(hint, concealed ? 'Show current collaboration to browse rooms.' :
+      !roomState ? (pending ? 'Loading rooms…' : 'Rooms unavailable.') :
+      !roomState.rooms.length ? 'No rooms on this device. Create a room to start.' :
+      !matches.length ? (query ? 'No matches. Try another name or ID.' : 'No rooms here yet. Check All local rooms.') :
+      volatile ? 'Room history may not persist.' : 'Recently opened · On this device');
+    if (concealed) return;
+    for (const item of matches) {
+      const row = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.title = item.name + ' · ' + item.id;
+      if (item.id === roomState?.selectedRoomId) button.setAttribute('aria-current', 'true');
+      const title = document.createElement('span');
+      const detail = document.createElement('small');
+      title.textContent = item.name;
+      detail.textContent = projectName(link(item.id).projectId) + ' · ' + item.id.slice(0, 8);
+      button.append(title, detail);
+      button.addEventListener('click', () => openSavedRoom(item.id));
+      row.append(button);
+      results.append(row);
+    }
+  }
+
+  function resetList() {
+    all = false;
+    search.value = '';
+    renderList();
+    render();
+  }
+  project.addEventListener('project-selection', resetList);
+  search.addEventListener('input', renderList);
+  projectRooms.addEventListener('click', () => { all = false; renderList(); });
+  localRooms.addEventListener('click', () => { all = true; renderList(); });
+  newRoom.addEventListener('click', () => roomName.focus());
+
+  /** @param {KeyboardEvent} event */
+  function navigate(event) {
+    if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key === 'Escape') {
+      search.value = '';
+      renderList();
+      search.focus();
+      return;
+    }
+    if (results.inert) return;
+    const buttons = Array.from(results.querySelectorAll('button'));
+    const index = buttons.findIndex(button => button === document.activeElement);
+    if (event.key === 'ArrowDown') buttons[index + 1]?.focus();
+    else if (event.key === 'ArrowUp') (buttons[index - 1] ?? search).focus();
+    else if (event.key === 'Enter' && event.target === search) buttons[0]?.click();
+    else return;
+    event.preventDefault();
+  }
+  search.addEventListener('keydown', navigate);
+  results.addEventListener('keydown', navigate);
+
   function render() {
-    room.hidden = !task;
     const selected = selectedRoom();
     const running = Boolean(task && !terminal.has(task.phase));
     const roomControlsLocked = concealed || !roomState || running || Boolean(pending || cancelling);
+    results.inert = roomControlsLocked;
+    newRoom.disabled = roomControlsLocked;
+    const owner = selected && link(selected.id).projectId;
+    const differentProject = Boolean(owner && project.value && owner !== project.value
+      && Array.from(project.options).some(option => option.value === owner));
+    room.hidden = !task || (differentProject && !running);
+    context.hidden = concealed || !selected || (differentProject && !running);
+    write(context, selected && !concealed ? selected.name + ' · ' + projectName(owner || '') : '');
     roomSelect.value = selected?.id ?? '';
     roomSelect.disabled = roomControlsLocked || roomState?.rooms.length === 0;
     roomName.disabled = createRoomButton.disabled = roomControlsLocked;
-    roomParticipants.hidden = !selected;
+    roomParticipants.hidden = concealed || !selected || differentProject;
     addMember.claude.hidden = Boolean(selected?.participants.claude);
     addMember.codex.hidden = Boolean(selected?.participants.codex);
     addMember.claude.disabled = addMember.codex.disabled = roomControlsLocked;
     const labels = [selected?.participants.claude && 'Claude (lead)', selected?.participants.codex && 'Codex'].filter(Boolean);
     write(roomMembers, labels.length ? labels.join(' · ') : 'No participants yet');
-    prepare.disabled = concealed || Boolean(task || pending || !selected?.participants.claude || !selected.participants.codex);
+    prepare.disabled = concealed || Boolean(owner && owner !== project.value)
+      || Boolean(task || pending || !selected?.participants.claude || !selected.participants.codex);
     codexActions.inert = concealed || running || pending === 'prepare';
     if (!task) {
       // Hiding the section alone leaves file contents in the DOM.
@@ -189,12 +312,13 @@
       setError();
     }
     task = snapshot ?? undefined;
+    if (task?.projectId && task.roomId === roomState?.selectedRoomId) remember(task.roomId, task.projectId, false);
     render();
-    if (opened) room.scrollIntoView({ block: 'nearest' });
+    if (opened && !room.hidden) room.scrollIntoView({ block: 'nearest' });
   }
 
   async function refresh() {
-    if (concealed || refreshing) return;
+    if (concealed || refreshing || pending === 'room') return;
     refreshing = true;
     const version = generation;
     try {
@@ -229,6 +353,7 @@
       if (!concealed) generation++;
       if (concealed && pending === 'room') reopen.disabled = false;
       pending = undefined;
+      if (!roomState) renderList();
       render();
       void refresh();
     }
@@ -239,6 +364,7 @@
     if (concealed) return;
     const changedRoom = state.selectedRoomId !== roomState?.selectedRoomId;
     roomState = state;
+    renderList();
     const placeholder = new Option('No room selected', '');
     placeholder.disabled = true;
     roomSelect.replaceChildren(placeholder, ...state.rooms.map(item => new Option(item.name, item.id)));
@@ -260,15 +386,41 @@
     event.preventDefault();
     const name = roomName.value.trim();
     if (!name || createRoomButton.disabled) return;
+    const projectId = project.value;
     changeRoom(async () => {
       const state = await api.createRoom(name);
+      if (!concealed && state.selectedRoomId) {
+        remember(state.selectedRoomId, projectId, true);
+      }
       roomName.value = '';
+      search.value = '';
       return state;
     });
   });
+  /** @param {string} id */
+  function openSavedRoom(id) {
+    if (roomSelect.disabled) return;
+    const originalProject = project.value;
+    void perform('room', async () => {
+      const state = await api.openRoom(id);
+      if (concealed) return null;
+      setRooms(state);
+      const snapshot = await api.status();
+      if (concealed || state.selectedRoomId !== id) return null;
+      const owner = snapshot?.projectId || link(id).projectId;
+      remember(id, owner, true);
+      if (owner && originalProject === project.value && owner !== project.value && !project.disabled
+          && Array.from(project.options).some(option => option.value === owner)) {
+        project.value = owner;
+        project.dispatchEvent(new Event('change'));
+      }
+      context.focus();
+      return snapshot;
+    });
+  }
   roomSelect.addEventListener('change', () => {
     const id = roomSelect.value;
-    if (id) changeRoom(() => api.openRoom(id));
+    if (id) openSavedRoom(id);
   });
   for (const provider of /** @type {const} */ (['claude', 'codex'])) {
     addMember[provider].addEventListener('click', () => {
@@ -281,7 +433,7 @@
     const selected = selectedRoom();
     const projectId = project.value;
     const request = prompt.value.trim();
-    if (!selected?.participants.claude || !selected.participants.codex) return;
+    if (prepare.disabled || !selected?.participants.claude || !selected.participants.codex) return;
     if (!projectId || !request) {
       setError('Choose a project and describe the change first.');
       return;
@@ -354,9 +506,15 @@
 
   // Conceal only the local preview. Never cancel, approve or replay a command.
   window.organisProjects.onConceal(() => {
-    if (!task && !pending && !refreshing && !cancelling && !concealed) return;
+    search.value = '';
+    if (!task && !pending && !refreshing && !cancelling && !concealed) {
+      renderList();
+      return;
+    }
     generation++;
     concealed = true;
+    roomSelect.replaceChildren();
+    renderList();
     setError();
     update(null);
     reopen.hidden = false;
@@ -386,6 +544,7 @@
 
   render();
   void perform('room', async () => {
+    renderList();
     setRooms(await api.listRooms());
     return api.status();
   });

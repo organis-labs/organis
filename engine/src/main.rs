@@ -1,5 +1,6 @@
-use organis_discovery::{Error, Root};
+use organis_discovery::{Error, Preview, Root};
 use serde_json::{json, Value};
+use std::time::{Duration, Instant};
 use std::{
     env,
     io::{self, BufRead, Read},
@@ -18,6 +19,42 @@ fn error(id: &Value, code: i32, message: &str) {
     );
 }
 
+struct Session {
+    root: Root,
+    previous: Option<Preview>,
+}
+
+impl Session {
+    fn request(
+        &mut self,
+        input: &Path,
+        cancel: &AtomicBool,
+        wait: Option<Duration>,
+    ) -> Result<(Value, Option<Preview>), Error> {
+        let Some(wait) = wait else {
+            return self
+                .root
+                .discover(input, cancel)
+                .map(|preview| (json!(preview), None));
+        };
+        let deadline = Instant::now() + wait;
+        loop {
+            let update = self.root.refresh(input, cancel)?;
+            let changed = self.previous.as_ref() != Some(&update.preview);
+            let left = deadline.saturating_duration_since(Instant::now());
+            if changed || left.is_zero() {
+                let result =
+                    json!({"preview":update.preview,"stats":update.stats,"changed":changed});
+                return Ok((result, Some(update.preview)));
+            }
+            thread::sleep(left.min(Duration::from_millis(200)));
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+        }
+    }
+}
+
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
     let root = args
@@ -30,7 +67,10 @@ fn main() -> io::Result<()> {
                 "Expected one accessible absolute directory",
             )
         })?;
-    let root = Arc::new(root);
+    let session = Arc::new(Mutex::new(Session {
+        root,
+        previous: None,
+    }));
     let active = Arc::new(Mutex::new(None::<(Value, Arc<AtomicBool>)>));
     let mut worker = None;
     let mut stdin = io::stdin().lock();
@@ -72,10 +112,21 @@ fn main() -> io::Result<()> {
             }
             continue;
         }
-        if msg["method"] != "discoverProjects" {
-            error(id, -32601, "Method not found");
-            continue;
-        }
+        let wait = match msg["method"].as_str() {
+            Some("discoverProjects") => None,
+            Some("refreshProjects") => {
+                let millis = params.get("waitMs").map_or(Some(0), Value::as_u64);
+                let Some(ms @ 0..=30000) = millis else {
+                    error(id, -32602, "INVALID_ARGUMENT");
+                    continue;
+                };
+                Some(Duration::from_millis(ms))
+            }
+            _ => {
+                error(id, -32601, "Method not found");
+                continue;
+            }
+        };
         let Some(input) = params["input"].as_str() else {
             error(id, -32602, "INVALID_ARGUMENT");
             continue;
@@ -89,17 +140,28 @@ fn main() -> io::Result<()> {
             }
             *slot = Some((id.clone(), flag.clone()));
         }
-        let (id, input, root, active) =
-            (id.clone(), input.to_owned(), root.clone(), active.clone());
+        let (id, input, session, active) = (
+            id.clone(),
+            input.to_owned(),
+            session.clone(),
+            active.clone(),
+        );
         worker = Some(thread::spawn(move || {
-            let result = root.discover(Path::new(&input), &flag);
+            let mut session = session.lock().unwrap();
+            let result = session.request(Path::new(&input), &flag, wait);
             let mut slot = active.lock().unwrap();
             *slot = None;
             match result {
                 _ if flag.load(Ordering::Relaxed) => error(&id, -32800, "Request cancelled"),
                 Err(Error::Cancelled) => error(&id, -32800, "Request cancelled"),
                 Err(Error::InvalidArgument) => error(&id, -32602, "INVALID_ARGUMENT"),
-                Ok(data) => println!("{}", json!({"jsonrpc":"2.0","id":id,"result":data})),
+                Ok((data, preview)) => {
+                    // Commit the baseline only after winning the cancellation race.
+                    if preview.is_some() {
+                        session.previous = preview
+                    }
+                    println!(r#"{{"jsonrpc":"2.0","id":{id},"result":{data}}}"#);
+                }
             }
         }));
     }

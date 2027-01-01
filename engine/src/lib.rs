@@ -1,5 +1,8 @@
 //! Read-only Unix discovery. No registration, Git commands or marker reads.
+mod index;
 use icu_collator::Collator;
+use index::Index;
+pub use index::Update;
 use rustix::fs::{openat, statat, AtFlags, Dir, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use serde::Serialize;
@@ -18,6 +21,7 @@ pub struct Root {
     input: PathBuf,
     path: PathBuf,
     handle: File,
+    index: Index,
 }
 
 #[derive(Debug)]
@@ -26,19 +30,19 @@ pub enum Error {
     Cancelled,
 }
 
-#[derive(Serialize)]
+#[derive(PartialEq, Serialize)]
 pub struct Preview {
     root: PathBuf,
     candidates: Vec<Candidate>,
     skipped: Vec<Skip>,
     truncated: bool,
 }
-#[derive(Serialize)]
+#[derive(PartialEq, Serialize)]
 struct Candidate {
     path: PathBuf,
     marker: &'static str,
 }
-#[derive(Serialize)]
+#[derive(PartialEq, Serialize)]
 struct Skip {
     path: PathBuf,
     reason: &'static str,
@@ -64,10 +68,20 @@ impl Root {
             input: input.into(),
             path,
             handle,
+            index: Index::default(),
         })
     }
 
     pub fn discover(&self, input: &Path, cancel: &AtomicBool) -> Result<Preview, Error> {
+        self.scan(input, cancel, None)
+    }
+
+    fn scan(
+        &self,
+        input: &Path,
+        cancel: &AtomicBool,
+        index: Option<(&mut Index, &mut Index)>,
+    ) -> Result<Preview, Error> {
         if input != self.input && input != self.path {
             return Err(Error::InvalidArgument);
         }
@@ -89,6 +103,7 @@ impl Root {
         let mut scan = Scan {
             preview: &mut preview,
             remaining: 50000,
+            index,
             cancel,
         };
         scan.visit(&self.handle, &root, 0);
@@ -110,6 +125,7 @@ impl Root {
 struct Scan<'a> {
     preview: &'a mut Preview,
     remaining: usize,
+    index: Option<(&'a mut Index, &'a mut Index)>,
     cancel: &'a AtomicBool,
 }
 
@@ -123,6 +139,23 @@ impl Scan<'_> {
         }
     }
     fn entries(&mut self, dir: &File, path: &Path, depth: u8) -> Result<(), Errno> {
+        let cached = self.index.as_mut().and_then(|(old, _)| old.take(dir, path));
+        if let Some((listing, true)) = cached {
+            let mut consumed = 0;
+            for (position, name, kind) in &listing.entries {
+                if !self.consume(position - consumed) {
+                    break;
+                }
+                consumed = *position;
+                self.process(dir, path, depth, name, *kind);
+            }
+            self.consume(listing.count - consumed);
+            if let Some((_, next)) = &mut self.index {
+                next.save(dir, path, listing)
+            }
+            return Ok(());
+        }
+        let mut listing = cached.map(|(l, _)| l);
         for entry in Dir::read_from(dir)? {
             if self.preview.truncated || self.cancel.load(Ordering::Relaxed) {
                 break;
@@ -139,6 +172,7 @@ impl Scan<'_> {
             self.remaining -= 1;
             let Ok(text) = name.to_str() else {
                 // Never turn invalid bytes into a different, valid project path.
+                listing = None;
                 self.skip(path.into(), "EILSEQ");
                 continue;
             };
@@ -148,39 +182,68 @@ impl Scan<'_> {
                 }
                 k => k,
             };
-            if kind == FileType::Symlink {
-                self.skip(path.join(text), "symbolic-link");
-            } else if text == ".git" {
-                let marker = match kind {
-                    FileType::RegularFile => "file",
-                    FileType::Directory => "directory",
-                    _ => {
-                        self.skip(path.join(text), "unsupported-marker");
-                        continue;
-                    }
-                };
-                self.preview.candidates.push(Candidate {
-                    path: path.into(),
-                    marker,
-                });
-            } else if kind == FileType::Directory {
-                let child = path.join(text);
-                if matches!(text, "node_modules" | ".venv" | ".hg" | ".svn") {
-                    self.skip(child, "excluded");
-                } else if depth == 8 {
-                    self.skip(child, "depth-limit");
-                } else {
-                    // Open one component relative to its pinned parent. A link
-                    // swapped in after readdir must never redirect traversal.
-                    match openat(dir, name, FLAGS, Mode::empty()) {
-                        Ok(fd) => self.visit(&fd.into(), &child, depth + 1),
-                        Err(Errno::LOOP | Errno::NOTDIR) => self.skip(child, "changed"),
-                        Err(err) => self.skip(child, reason(err)),
-                    }
+            let relevant =
+                kind == FileType::Directory || kind == FileType::Symlink || text == ".git";
+            if let Some(l) = listing.as_mut() {
+                l.count += 1;
+                if relevant {
+                    l.entries.push((l.count, text.into(), kind));
+                }
+            }
+            if relevant {
+                self.process(dir, path, depth, text, kind)
+            }
+        }
+        if let (Some((_, next)), Some(l)) = (&mut self.index, listing) {
+            next.save(dir, path, l)
+        }
+        Ok(())
+    }
+
+    fn consume(&mut self, n: usize) -> bool {
+        if self.preview.truncated || self.cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        if self.remaining < n {
+            self.preview.truncated = true;
+            return false;
+        }
+        self.remaining -= n;
+        true
+    }
+
+    fn process(&mut self, dir: &File, path: &Path, depth: u8, text: &str, kind: FileType) {
+        if kind == FileType::Symlink {
+            self.skip(path.join(text), "symbolic-link");
+        } else if text == ".git" {
+            let marker = match kind {
+                FileType::RegularFile => "file",
+                FileType::Directory => "directory",
+                _ => {
+                    self.skip(path.join(text), "unsupported-marker");
+                    return;
+                }
+            };
+            self.preview.candidates.push(Candidate {
+                path: path.into(),
+                marker,
+            });
+        } else if kind == FileType::Directory {
+            let child = path.join(text);
+            if matches!(text, "node_modules" | ".venv" | ".hg" | ".svn") {
+                self.skip(child, "excluded");
+            } else if depth == 8 {
+                self.skip(child, "depth-limit");
+            } else {
+                // Open one component relative to its pinned parent. A link
+                // swapped in after readdir must never redirect traversal.
+                match openat(dir, text, FLAGS, Mode::empty()) {
+                    Ok(fd) => self.visit(&fd.into(), &child, depth + 1),
+                    Err(Errno::LOOP | Errno::NOTDIR) => self.skip(child, "changed"),
+                    Err(err) => self.skip(child, reason(err)),
                 }
             }
         }
-        Ok(())
     }
 }
 

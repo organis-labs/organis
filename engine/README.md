@@ -39,6 +39,44 @@ without partial results. Cancellation is cooperative between entries and around
 sorting. It cannot interrupt blocked filesystem calls. EOF drains the active
 request. Batches are unsupported.
 
+## Incremental refresh and change detection
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"refreshProjects","params":{"input":"/absolute/approved/tree"}}
+{"jsonrpc":"2.0","id":3,"method":"refreshProjects","params":{"input":"/absolute/approved/tree","waitMs":3000}}
+```
+
+The first refresh returns a baseline with `changed: true`. Each later response
+compares its complete `preview` with the last successful refresh on the same
+connection. A standalone `discoverProjects` always scans from scratch and
+does not advance this baseline. Cancellation leaves the baseline intact.
+
+`waitMs` defaults to zero and accepts integers through 30000. A positive
+value polls immediately and then sleeps up to 200 ms between scans until the
+preview changes or the wait expires. Scan time can extend the deadline.
+Reissue after a response to keep watching. Idle processes do no polling.
+The observable change is a difference in candidates, skips or truncation.
+Edits to file contents, changes entirely inside excluded trees and changes
+reverted between polls need not generate a response.
+
+Each poll opens all reachable directories relative to their parents. Device,
+inode, mtime and ctime determine whether to reread a listing. Cached positions
+preserve native traversal order and charge even ordinary files against the
+global budget. Only stable, reachable listings enter the next index.
+Truncation forces a cold refresh next time. A full rebuild every 32 polls
+limits stale reuse on coarse timestamp filesystems. Use a fresh scan when
+timestamp reliability is unknown. Neither mode is an atomic snapshot.
+
+`stats.reread` and `stats.reused` count directory cache misses and hits on the
+last poll. Refresh still pays for directory opens, metadata, sorting and
+sending the entire preview. A directory-heavy tree may see little benefit.
+
+The benchmark replaces one of 500 .git directories with a marker file per
+round, holding the entry count at 50,000. It also tests Node with a larger
+opendir buffer and a test-only readdir substitution. The latter materializes
+a complete directory before the budget check, so it can use excessive memory
+on unbounded input. Compare timings on the same host with warm caches.
+
 ## Integration limits
 
 - Windows needs a separate traversal implementation. Linux remains unverified.
@@ -48,5 +86,3 @@ request. Batches are unsupported.
   fall back to EIO. An inaccessible startup root prevents launch.
 - Paths remain local discovery hints. No projectId, roomId, eventId, sequence
   or provider session is created. Keep identity binding in the existing registry.
-- Next, invalidate changed subtrees and compare incremental results with a
-  fresh scan. Fall back to a full scan on lost events or truncation.

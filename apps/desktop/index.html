@@ -31,8 +31,21 @@
       <button type="button" id="open-settings" class="secondary">Settings</button>
     </header>
     <details class="workspace" id="workspace">
-      <summary>Project tools</summary>
+      <summary>Conversations &amp; project tools</summary>
       <div class="workspace-body">
+        <section class="room-browser" aria-labelledby="conversation-heading">
+          <div class="handoff-header">
+            <h3 id="conversation-heading">Conversations</h3>
+            <button type="button" id="new-room" class="secondary" disabled>+ New room</button>
+          </div>
+          <input type="search" id="room-search" aria-label="Find a local room by name or ID" placeholder="Find a room by name or ID" autocomplete="off" maxlength="100" spellcheck="false">
+          <div class="room-scope">
+            <button type="button" id="project-rooms" aria-pressed="true">This project</button>
+            <button type="button" id="all-rooms" aria-pressed="false">All local rooms</button>
+          </div>
+          <p id="room-hint" role="status"></p>
+          <ol id="room-results" aria-label="Recently opened rooms"></ol>
+        </section>
         <section class="handoff" aria-labelledby="handoff-heading">
           <div class="handoff-header">
             <h3 id="handoff-heading">Recent work</h3>
@@ -75,6 +88,7 @@
     <div class="conversation" aria-label="Conversation">
       <div class="conversation-content">
         <h2>Local chat</h2>
+        <p id="room-context" tabindex="-1" hidden></p>
         <div id="chat-guide" class="chat-guide">
           <svg aria-hidden="true" width="96" height="80" viewBox="0 0 96 80" fill="none">
             <g stroke="#20644e" stroke-width="1.6" stroke-linejoin="round">

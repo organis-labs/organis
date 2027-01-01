@@ -111,6 +111,6 @@ document.querySelector('[data-tool="sessions"]').addEventListener('click', () =>
   focusProjectTool(search.disabled ? document.querySelector('#task-status') : search);
 });
 document.querySelector('[data-tool="rooms"]').addEventListener('click', () => {
-  const available = document.querySelector('#room-select:enabled, #room-name:enabled');
+  const available = document.querySelector('#room-search:enabled, #room-select:enabled, #room-name:enabled');
   focusProjectTool(available ?? document.querySelector('#rooms-heading'));
 });

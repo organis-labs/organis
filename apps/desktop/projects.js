@@ -941,6 +941,7 @@ function enableTask() {
 }
 
 async function renderProject() {
+  projectSelect.dispatchEvent?.(new Event('project-selection'));
   const generation=++projectGeneration;
   clearSessions(true);
   clearBrief(true);

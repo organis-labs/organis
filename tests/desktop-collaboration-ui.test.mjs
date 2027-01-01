@@ -16,7 +16,7 @@ function renderer(api) {
     if (!nodes.has(id)) {
       const events = new Map();
       nodes.set(id, {
-        value: '', dataset: {}, textContent: '', reset() {}, scrollIntoView() {}, replaceChildren() {},
+        options: [], setAttribute() {}, append() {}, focus() {}, value: '', dataset: {}, textContent: '', reset() {}, scrollIntoView() {}, replaceChildren() {},
         addEventListener(type, callback) { events.set(type, callback); },
         event(type, event) { return events.get(type)(event); }
       });
@@ -31,7 +31,7 @@ function renderer(api) {
   };
   vm.runInNewContext(script, {
     window: { organisProjects: { onConceal(fn) { conceal = fn; } }, organisCollaboration: { listRooms: async () => savedRooms, ...api } },
-    document: { querySelector: get },
+    document: { querySelector: get, createElement: () => get(Symbol()) },
     Option: function Option() {},
     crypto: { randomUUID: () => 'command-id' },
     setInterval(callback) { poll = callback; }
@@ -255,4 +255,38 @@ test('relocking during reopen discards the response and failed reads remain conc
   state = null;
   await ui.click('#collaboration-reopen');
   assert.equal(ui.get('#prepare-collaboration').disabled, false);
+});
+
+test('a saved task binds its room to the original project and guards a later request', async () => {
+  let snapshot = { ...privateTask, roomId: 'room', projectId: 'atlas' };
+  const ui = renderer({ status: async () => snapshot });
+  const project = ui.get('#saved-project');
+  project.options = [{ value: 'atlas', text: '/demo/Atlas' }, { value: 'beacon', text: '/demo/Beacon' }];
+  await setImmediate();
+  project.value = 'beacon';
+  project.event('project-selection');
+  assert.equal(ui.get('#collaboration').hidden, true);
+  assert.match(ui.get('#room-hint').textContent, /No rooms here/);
+  snapshot = null;
+  await ui.refresh();
+  assert.equal(ui.get('#prepare-collaboration').disabled, true);
+  project.value = 'atlas';
+  project.event('project-selection');
+  assert.equal(ui.get('#prepare-collaboration').disabled, false);
+});
+
+test('locking while opening a room discards its late response', async () => {
+  let finish;
+  const ui = renderer({
+    status: async () => null,
+    openRoom: () => new Promise(resolve => { finish = resolve; })
+  });
+  await setImmediate();
+  ui.get('#room-select').event('change');
+  ui.conceal();
+  finish(savedRooms);
+  await setImmediate();
+  assert.equal(ui.get('#room-context').hidden, true);
+  assert.equal(ui.get('#room-results').inert, true);
+  assert.match(ui.get('#room-hint').textContent, /Show current collaboration/);
 });

@@ -49,7 +49,9 @@ test('project tools open on wide windows and expand on demand in compact windows
 test('room shortcut respects locked controls and never creates a room', () => {
   const { get, tools, focused } = workspace(760);
   const shortcut = get('[data-tool="rooms"]');
-  get('#room-select').disabled = get('#room-name').disabled = true;
+  shortcut.click();
+  assert.equal(focused(), '#room-search');
+  get('#room-search').disabled = get('#room-select').disabled = get('#room-name').disabled = true;
   shortcut.click();
   assert.equal(tools.open, true);
   assert.equal(focused(), '#rooms-heading');

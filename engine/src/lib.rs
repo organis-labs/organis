@@ -1,26 +1,23 @@
-//! Read-only Unix discovery. No registration, Git commands or marker reads.
+//! Read-only discovery. No registration, Git commands or marker reads.
 mod index;
+mod platform;
 use icu_collator::Collator;
 use index::Index;
 pub use index::Update;
-use rustix::fs::{openat, statat, AtFlags, Dir, FileType, Mode, OFlags};
-use rustix::io::Errno;
+use platform::FileType;
 use serde::Serialize;
 use std::{
     fs::File,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
-const FLAGS: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
 pub struct Root {
     input: PathBuf,
     path: PathBuf,
-    handle: File,
+    _handle: File, // Keep the original identity alive for the session.
+    identity: (u64, u64),
+    order_locale: icu_locid::Locale,
     index: Index,
 }
 
@@ -48,26 +45,29 @@ struct Skip {
     reason: &'static str,
 }
 
-fn canonical(path: &Path) -> Result<PathBuf, Error> {
-    if !path.is_absolute() {
-        return Err(Error::InvalidArgument);
-    }
-    path.canonicalize()
-        .ok()
-        .filter(|p| p.to_str().is_some())
-        .ok_or(Error::InvalidArgument)
-}
-
 impl Root {
     pub fn allow(input: &Path) -> Result<Self, Error> {
-        let path = canonical(input)?;
-        let handle = rustix::fs::open(&path, FLAGS, Mode::empty())
-            .map_err(|_| Error::InvalidArgument)?
-            .into();
+        Self::allow_with_locale(input, "en-US")
+    }
+
+    pub fn allow_with_locale(input: &Path, locale: &str) -> Result<Self, Error> {
+        if !input.is_absolute() {
+            return Err(Error::InvalidArgument);
+        }
+        let order_locale: icu_locid::Locale = locale.parse().map_err(|_| Error::InvalidArgument)?;
+        Collator::try_new(&order_locale.clone().into(), Default::default())
+            .map_err(|_| Error::InvalidArgument)?;
+        let (path, handle) = platform::root(input).map_err(|_| Error::InvalidArgument)?;
+        if path.to_str().is_none() {
+            return Err(Error::InvalidArgument);
+        }
+        let identity = platform::valid_identity(&handle).map_err(|_| Error::InvalidArgument)?;
         Ok(Self {
             input: input.into(),
             path,
-            handle,
+            _handle: handle,
+            identity,
+            order_locale,
             index: Index::default(),
         })
     }
@@ -85,13 +85,8 @@ impl Root {
         if input != self.input && input != self.path {
             return Err(Error::InvalidArgument);
         }
-        let root = canonical(input)?;
-        if root != self.path {
-            return Err(Error::InvalidArgument);
-        }
-        let current = root.metadata().map_err(|_| Error::InvalidArgument)?;
-        let pinned = self.handle.metadata().map_err(|_| Error::InvalidArgument)?;
-        if current.ino() == 0 || (current.dev(), current.ino()) != (pinned.dev(), pinned.ino()) {
+        let (root, current) = platform::root(input).map_err(|_| Error::InvalidArgument)?;
+        if root != self.path || platform::valid_identity(&current).ok() != Some(self.identity) {
             return Err(Error::InvalidArgument);
         }
         let mut preview = Preview {
@@ -106,12 +101,12 @@ impl Root {
             index,
             cancel,
         };
-        scan.visit(&self.handle, &root, 0);
+        scan.visit(&current, &root, 0);
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        let order =
-            Collator::try_new(&Default::default(), Default::default()).expect("embedded ICU data");
+        let order = Collator::try_new(&self.order_locale.clone().into(), Default::default())
+            .expect("validated locale");
         let cmp = |a: &Path, b: &Path| order.compare(a.to_str().unwrap(), b.to_str().unwrap());
         preview.candidates.sort_by(|a, b| cmp(&a.path, &b.path));
         preview.skipped.sort_by(|a, b| cmp(&a.path, &b.path));
@@ -135,10 +130,10 @@ impl Scan<'_> {
     }
     fn visit(&mut self, dir: &File, path: &Path, depth: u8) {
         if let Err(err) = self.entries(dir, path, depth) {
-            self.skip(path.into(), reason(err));
+            self.skip(path.into(), platform::reason(&err));
         }
     }
-    fn entries(&mut self, dir: &File, path: &Path, depth: u8) -> Result<(), Errno> {
+    fn entries(&mut self, dir: &File, path: &Path, depth: u8) -> std::io::Result<()> {
         let cached = self.index.as_mut().and_then(|(old, _)| old.take(dir, path));
         if let Some((listing, true)) = cached {
             let mut consumed = 0;
@@ -156,32 +151,23 @@ impl Scan<'_> {
             return Ok(());
         }
         let mut listing = cached.map(|(l, _)| l);
-        for entry in Dir::read_from(dir)? {
+        for entry in platform::entries(dir)? {
             if self.preview.truncated || self.cancel.load(Ordering::Relaxed) {
                 break;
             }
             let entry = entry?;
-            let name = entry.file_name();
-            if matches!(name.to_bytes(), b"." | b"..") {
-                continue;
-            }
             if self.remaining == 0 {
                 self.preview.truncated = true;
                 break;
             }
             self.remaining -= 1;
-            let Ok(text) = name.to_str() else {
+            let Some(text) = entry.name.as_deref() else {
                 // Never turn invalid bytes into a different, valid project path.
                 listing = None;
                 self.skip(path.into(), "EILSEQ");
                 continue;
             };
-            let kind = match entry.file_type() {
-                FileType::Unknown => {
-                    FileType::from_raw_mode(statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?.st_mode)
-                }
-                k => k,
-            };
+            let kind = entry.kind;
             let relevant =
                 kind == FileType::Directory || kind == FileType::Symlink || text == ".git";
             if let Some(l) = listing.as_mut() {
@@ -237,31 +223,16 @@ impl Scan<'_> {
             } else {
                 // Open one component relative to its pinned parent. A link
                 // swapped in after readdir must never redirect traversal.
-                match openat(dir, text, FLAGS, Mode::empty()) {
-                    Ok(fd) => self.visit(&fd.into(), &child, depth + 1),
-                    Err(Errno::LOOP | Errno::NOTDIR) => self.skip(child, "changed"),
-                    Err(err) => self.skip(child, reason(err)),
+                match platform::child(dir, text) {
+                    Ok(fd) => self.visit(&fd, &child, depth + 1),
+                    Err(err) => self.skip(child, platform::reason(&err)),
                 }
             }
         }
     }
 }
 
-fn reason(err: Errno) -> &'static str {
-    match err {
-        Errno::ACCESS => "EACCES",
-        Errno::PERM => "EPERM",
-        Errno::NOENT => "ENOENT",
-        Errno::MFILE => "EMFILE",
-        Errno::NFILE => "ENFILE",
-        Errno::ILSEQ => "EILSEQ",
-        Errno::NAMETOOLONG => "ENAMETOOLONG",
-        Errno::INTR => "EINTR",
-        _ => "EIO",
-    }
-}
-
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::{env, fs, os::unix::fs::symlink};

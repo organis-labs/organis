@@ -1,6 +1,6 @@
 // Optional integration suite. Build engine/ in release mode first.
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import fsPromises from 'node:fs/promises';
@@ -11,7 +11,11 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { discoverProjects } from '../packages/runtime/src/projects.mjs';
 
-const binary = fileURLToPath(new URL('../engine/target/release/organis-discovery', import.meta.url));
+const windows = process.platform === 'win32';
+const binary = fileURLToPath(new URL(
+  `../engine/target/release/organis-discovery${windows ? '.exe' : ''}`, import.meta.url));
+const locale = Intl.Collator().resolvedOptions().locale;
+const link = (target, path) => symlinkSync(target, path, 'junction');
 const mkdir = path => mkdirSync(path, {recursive:true});
 const rpc = (id, input) => ({jsonrpc:'2.0', id, method:'discoverProjects', params:{input}});
 function fixture(t) {
@@ -22,8 +26,8 @@ function fixture(t) {
   return {base, root};
 }
 
-function start(t, root) {
-  const child = spawn(binary, [root], {stdio:['pipe','pipe','inherit']});
+function start(t, root, sortLocale = locale) {
+  const child = spawn(binary, [root, sortLocale], {stdio:['pipe','pipe','inherit']});
   const exit = once(child, 'exit');
   const lines = createInterface({input:child.stdout})[Symbol.asyncIterator]();
   t.after(async () => {
@@ -54,22 +58,30 @@ test('matches Node for markers, exclusions, links, depth, errors and repeated sc
   const deep = join(root,...Array(8).fill('d'));
   mkdir(join(deep,'too-deep','.git'));
   writeFileSync(join(deep,'.git'),'gitdir: ../../outside');
-  symlinkSync(outside,join(root,'alias'));
-  symlinkSync(root,join(root,'loop'));
-  symlinkSync(outside,join(root,'hidden','.git-link'));
-  symlinkSync(join(base,'missing'),join(root,'broken'));
+  link(outside,join(root,'alias'));
+  link(root,join(root,'loop'));
+  link(outside,join(root,'hidden','.git-link'));
+  if (!windows) link(join(base,'missing'),join(root,'broken'));
   mkdir(join(root,'linked'));
-  symlinkSync(outside,join(root,'linked','.git'));
-  mkdir(join(root,'fifo'));
-  execFileSync('mkfifo',[join(root,'fifo','.git')]);
+  link(outside,join(root,'linked','.git'));
+  if (!windows) {
+    mkdir(join(root,'fifo'));
+    execFileSync('mkfifo',[join(root,'fifo','.git')]);
+  }
   const alias = join(base,'alias');
-  symlinkSync(root,alias);
-  const send = start(t, alias);
-  chmodSync(join(root,'blocked'),0);
+  link(root,alias);
+  if (windows) {
+    for (const input of [alias,join(alias,'hidden')]) {
+      const rejected = spawnSync(binary,[input],{input:'',encoding:'utf8',timeout:5000});
+      assert.equal(rejected.status,1,rejected.stderr);
+    }
+  }
+  const send = start(t, windows ? root : alias);
+  if (!windows) chmodSync(join(root,'blocked'),0);
   try {
-    const result = await compare(send,alias);
-    if (process.getuid() !== 0) assert.ok(result.skipped.some(s => s.reason==='EACCES'));
-  } finally { chmodSync(join(root,'blocked'),0o700); }
+    const result = await compare(send,windows ? root : alias);
+    if (!windows && process.getuid() !== 0) assert.ok(result.skipped.some(s => s.reason==='EACCES'));
+  } finally { if (!windows) chmodSync(join(root,'blocked'),0o700); }
   await compare(send,root);
   renameSync(root,join(base,'moved'));
   mkdir(join(root,'.git'));
@@ -110,7 +122,7 @@ test('global entry budget, cancellation and warm release timings', async t => {
   assert.equal(cancelled.error.code,-32800);
   assert.ok(!('result' in cancelled));
   const warm = await checkedRefresh(send,root);
-  assert.equal(warm.stats.reread,501);
+  assert.equal(warm.stats.reread,windows ? 0 : 501);
   const node=[],buffered=[],batched=[],rust=[],incremental=[],unchanged=[];
   const open = fsPromises.opendir;
   const largerBuffer = directory => open(directory,{bufferSize:256});
@@ -149,8 +161,8 @@ test('global entry budget, cancellation and warm release timings', async t => {
     assert.deepEqual(stable.result.preview,expected);
     assert.equal(update.result.changed,true);
     assert.equal(stable.result.changed,false);
-    assert.deepEqual(update.result.stats,{reread:1,reused:500});
-    assert.deepEqual(stable.result.stats,{reread:0,reused:501});
+    assert.deepEqual(update.result.stats,windows ? {reread:0,reused:0} : {reread:1,reused:500});
+    assert.deepEqual(stable.result.stats,{reread:0,reused:windows ? 0 : 501});
     incremental.push(d-c);
     unchanged.push(e-d);
     node.push(b-a);
@@ -159,7 +171,7 @@ test('global entry budget, cancellation and warm release timings', async t => {
     rust.push(c-startRust);
   }
   const median = times => times.sort((a,b)=>a-b)[2].toFixed(1);
-  t.diagnostic(`50,000 entries, 5 warm runs, median ms: Node ${median(node)}, Node bufferSize=256 ${median(buffered)}, Node readdir ${median(batched)}, Rust incl. RPC ${median(rust)}, incremental ${median(incremental)}, unchanged ${median(unchanged)}`);
+  t.diagnostic(`50,000 entries, 5 warm runs, median ms: Node ${median(node)}, Node bufferSize=256 ${median(buffered)}, Node readdir ${median(batched)}, Rust incl. RPC ${median(rust)}, refresh ${median(incremental)}, unchanged ${median(unchanged)}`);
   const extra=join(root,'0','extra');
   writeFileSync(extra,'');
   assert.equal((await checkedRefresh(send,root)).preview.truncated,true);
@@ -193,7 +205,7 @@ test('incremental preview tracks nested edits, moves, permissions and link swaps
   assert.equal((await check()).changed,true);
   assert.equal((await check()).changed,false);
   mkdir(join(dir,'.git'));
-  assert.equal((await check()).stats.reread,1);
+  assert.equal((await check()).stats.reread,windows ? 0 : 1);
   mkdir(join(dir,'.git','ignored'));
   assert.equal((await check()).changed,false);
   mkdir(join(dir,'node_modules','.git'));
@@ -202,15 +214,17 @@ test('incremental preview tracks nested edits, moves, permissions and link swaps
   await check();
   renameSync(dir,moved);
   await check();
-  chmodSync(moved,0);
-  try { await check(); } finally { chmodSync(moved,0o700); }
+  if (!windows) {
+    chmodSync(moved,0);
+    try { await check(); } finally { chmodSync(moved,0o700); }
+  }
   await check();
   rmSync(moved,{recursive:true});
-  symlinkSync(outside,moved);
+  link(outside,moved);
   assert.equal((await check()).preview.candidates.length,0);
   rmSync(moved);
   mkdir(moved);
-  symlinkSync(outside,join(moved,'.git'));
+  link(outside,join(moved,'.git'));
   await check();
   rmSync(join(moved,'.git'));
   writeFileSync(join(moved,'.git'),'');
@@ -237,4 +251,24 @@ test('bounded watch detects a live edit, times out, cancels and resumes', async 
   const cancel = {jsonrpc:'2.0',method:'$/cancelRequest',params:{id:'refresh'}};
   assert.equal((await send(refresh(root,3000),cancel)).error.code,-32800);
   assert.equal((await checkedRefresh(send,root)).changed,false);
+});
+
+test('explicit locale orders candidates and skips like Node', async t => {
+  const {root} = fixture(t);
+  for (const name of ['äpfel','ångström','zebra','örebro','älg','a-2','a_2','a10','a2','한글']) {
+    mkdir(join(root,name,'.git'));
+    mkdir(join(root,name,'node_modules'));
+  }
+  const expected = await discoverProjects(root);
+  for (const sortLocale of ['en-US','sv-SE','de-DE-u-co-phonebk','ko-KR']) {
+    const send = start(t,root,sortLocale);
+    const order = (a,b) => a.path.localeCompare(b.path,sortLocale);
+    const result = (await send(rpc(1,root))).result;
+    assert.deepEqual(result, {
+      ...expected,
+      candidates: [...expected.candidates].sort(order),
+      skipped: [...expected.skipped].sort(order)
+    });
+    assert.deepEqual((await send(refresh(root))).result.preview,result);
+  }
 });

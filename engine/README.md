@@ -1,6 +1,6 @@
 # Local project discovery
 
-This optional Unix prototype is independent of the Node runtime and packaging.
+This optional prototype is independent of the Node runtime and packaging.
 From the repository root, use Node 24.22.2 and the engine lockfile (tested
 with Rust 1.82 on macOS arm64).
 
@@ -17,11 +17,23 @@ cleanup and process startup are outside the timings. No speed threshold applies.
 ## Protocol
 
 Launch `engine/target/release/organis-discovery /absolute/approved/tree`
-once per trusted directory. The launcher must approve the resolved destination
-of any root alias. The process pins that directory and accepts only the startup
-path or its canonical path, checking device and inode again on each scan.
-Child traversal uses directory-relative opens with O_NOFOLLOW. A preview can
-become stale during mutation. Revalidate before registration or execution.
+once per trusted directory. On Windows use the `.exe` suffix. The process
+pins that directory and accepts the startup spelling and canonical path.
+Each scan reopens the root and verifies its identity against the pinned handle.
+
+On Unix the launcher must approve the resolved destination of a root alias.
+Child traversal uses directory-relative opens with `O_NOFOLLOW`. On Windows
+only drive paths backed by local NTFS volumes are supported. UNC paths, SUBST
+drives, device paths and reparse points anywhere in the root path are rejected.
+The engine opens child components relative to their parent handles and checks
+the opened object's attributes before enumerating it. Directory reparse points
+such as junctions are reported as `symbolic-link`.
+
+A second startup argument sets the sorting locale, with `en-US` as the
+default. A Node launcher can pass `Intl.Collator().resolvedOptions().locale`,
+including a collation extension such as `de-DE-u-co-phonebk`.
+A preview can become stale during mutation. Revalidate before registration
+or execution.
 
 Send one JSON-RPC 2.0 object per UTF-8 line (64 KiB including newline).
 Allow one outstanding scan. To cancel, send the second line before completion.
@@ -59,8 +71,8 @@ The observable change is a difference in candidates, skips or truncation.
 Edits to file contents, changes entirely inside excluded trees and changes
 reverted between polls need not generate a response.
 
-Each poll opens all reachable directories relative to their parents. Device,
-inode, mtime and ctime determine whether to reread a listing. Cached positions
+On Unix, each poll opens all reachable directories relative to their parents. File identity,
+last write time and metadata change time determine whether to reread a listing. Cached positions
 preserve native traversal order and charge even ordinary files against the
 global budget. Only stable, reachable listings enter the next index.
 Truncation forces a cold refresh next time. A full rebuild every 32 polls
@@ -68,7 +80,9 @@ limits stale reuse on coarse timestamp filesystems. Use a fresh scan when
 timestamp reliability is unknown. Neither mode is an atomic snapshot.
 
 `stats.reread` and `stats.reused` count directory cache misses and hits on the
-last poll. Refresh still pays for directory opens, metadata, sorting and
+last poll. Windows refresh rereads directory listings each time because
+in-place reparse changes can invalidate a listing without changing the
+parent's timestamps. Its cache counters are zero. Refresh still pays for directory opens, metadata, sorting and
 sending the entire preview. A directory-heavy tree may see little benefit.
 
 The benchmark replaces one of 500 .git directories with a marker file per
@@ -79,9 +93,13 @@ on unbounded input. Compare timings on the same host with warm caches.
 
 ## Integration limits
 
-- Windows needs a separate traversal implementation. Linux remains unverified.
-- ICU root ordering may differ from Node localeCompare under other locales or
-  ICU versions. Native enumeration order determines which entries fit the cap.
+- macOS arm64 runs the comparison suite. Cross-builds check Linux arm64 (GNU check and musl release) and Windows
+  x64 (GNU release and test compilation). Native Linux and Windows runs still need verification before
+  using these binaries in the app.
+- Rust uses embedded ICU4X data and Node uses its bundled ICU data. Matching
+  the locale and tailoring does not guarantee identical order for every name
+  across dataset versions. Stable ties and the truncated result can also
+  depend on native directory enumeration order.
 - Invalid UTF-8 names produce EILSEQ on the parent. Unmapped I/O errors
   fall back to EIO. An inaccessible startup root prevents launch.
 - Paths remain local discovery hints. No projectId, roomId, eventId, sequence

@@ -57,14 +57,16 @@ impl Session {
 
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
-    let root = args
-        .next()
+    let input = args.next();
+    let locale = args.next().unwrap_or_else(|| "en-US".into());
+    let root = input
         .filter(|_| args.next().is_none())
-        .and_then(|path| Root::allow(Path::new(&path)).ok())
+        .zip(locale.to_str())
+        .and_then(|(path, locale)| Root::allow_with_locale(Path::new(&path), locale).ok())
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Expected one accessible absolute directory",
+                "Expected one accessible absolute directory and an optional BCP 47 locale",
             )
         })?;
     let session = Arc::new(Mutex::new(Session {

@@ -1,26 +1,8 @@
 //! Per-root directory listings. Every refresh still opens each reachable
 //! directory, so a nested change never depends on a parent's mtime changing.
 use super::*;
-use std::{collections::HashMap, fs::Metadata};
-
-#[derive(PartialEq)]
-struct Stamp {
-    device: u64,
-    inode: u64,
-    modified: (i64, i64),
-    changed: (i64, i64),
-}
-
-impl From<Metadata> for Stamp {
-    fn from(m: Metadata) -> Self {
-        Self {
-            device: m.dev(),
-            inode: m.ino(),
-            modified: (m.mtime(), m.mtime_nsec()),
-            changed: (m.ctime(), m.ctime_nsec()),
-        }
-    }
-}
+use platform::Stamp;
+use std::collections::HashMap;
 
 pub(super) struct Listing {
     stamp: Stamp,
@@ -45,7 +27,7 @@ pub struct Stats {
 
 impl Index {
     pub fn take(&mut self, dir: &File, path: &Path) -> Option<(Listing, bool)> {
-        let stamp = Stamp::from(dir.metadata().ok()?);
+        let stamp = platform::stamp(dir).ok()?;
         if let Some(old) = self.listings.remove(path) {
             if old.stamp == stamp {
                 self.stats.reused += 1;
@@ -64,7 +46,7 @@ impl Index {
     }
 
     pub fn save(&mut self, dir: &File, path: &Path, listing: Listing) {
-        if dir.metadata().map(Stamp::from).ok().as_ref() == Some(&listing.stamp) {
+        if platform::stamp(dir).ok().as_ref() == Some(&listing.stamp) {
             self.listings.insert(path.into(), listing);
         }
     }
@@ -78,6 +60,14 @@ pub struct Update {
 
 impl Root {
     pub fn refresh(&mut self, input: &Path, cancel: &AtomicBool) -> Result<Update, Error> {
+        // NTFS can change a child's reparse attributes in place. A cached
+        // parent listing could then misclassify a marker or miss a new link.
+        if cfg!(windows) {
+            return Ok(Update {
+                preview: self.discover(input, cancel)?,
+                stats: Stats::default(),
+            });
+        }
         let mut old = std::mem::take(&mut self.index);
         let mut next = Index::default();
         // Bound staleness on filesystems with coarse or delayed timestamps.
@@ -98,7 +88,7 @@ impl Root {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::{env, fs};
